@@ -21,6 +21,46 @@ const cooperative=args.length===1;
 const live=args[0]==='--cooperative-live';
 const requestId=live?'dsh-20261205-lightning-01':'dsh-cooperative-mock';
 let relayResult;
+let fixtureCwd;
+function expectedReminder(cwd) {
+  assert(/^\/tmp\/dsh-provider-[A-Za-z0-9]+\/fixture$/.test(cwd),'unexpected fixture directory');
+  return [
+    '<system-reminder>',
+    'The following information describes your current session:',
+    '',
+    'Current working directory: "'+cwd+'".',
+    '',
+    'Current DSH file policy: workspace-write. Any available operation enforced by the DSH file sandbox may modify files under the session workspace: "'+cwd+'". Some platform temporary areas may also be writable.',
+    '',
+    'Approval prompts are disabled in this session: actions that require approval are rejected automatically — do not request sandbox escalation (do not set `sandbox_permissions`).',
+    '',
+    'You are the root agent. Your name is "lead".',
+    '',
+    'To message other agents, use send_message({ agent: "<agent-name>", message: "..." }).',
+    'Use list_agents({}) to find your collaborator agents and their names.',
+    '</system-reminder>'
+  ].join('\n');
+}
+function assertSyntheticHistory(messages,cwd) {
+  const users=messages.filter(m=>m.role==='user');
+  assert.equal(users.length,2,'expected prompt and generated reminder');
+  assert.equal(users[0].content,prompt);
+  assert.equal(users[1].content,expectedReminder(cwd),'unexpected reminder');
+  assert.deepEqual(messages.slice(-2),users,'user messages must be last and ordered');
+}
+function testHistory() {
+  const cwd='/tmp/dsh-provider-Ab1234/fixture';
+  const system={role:'system',content:'synthetic system'};
+  const user={role:'user',content:prompt};
+  const reminder={role:'user',content:expectedReminder(cwd)};
+  const messages=[system,user,reminder];
+  assertSyntheticHistory(messages,cwd);
+  for(const bad of [[system,user],[system,reminder,user],[system,user,user],[...messages,user],[system,user,{...reminder,content:reminder.content+'\nunexpected'}],[system,user,{...reminder,content:expectedReminder('/tmp/dsh-provider-Other/fixture')}],[user,system,reminder]])assert.throws(()=>assertSyntheticHistory(bad,cwd));
+  assert.throws(()=>expectedReminder('/private/workspace'));
+  console.log('PASS: synthetic reminder history, order, fixture binding and rejection checks');
+}
+if(args[0]==='--cooperative-mock')testHistory();
+
 function makeRequest(body) {
   assert(Array.isArray(body.messages) && body.messages.length<=40);
   const messages=body.messages.map(m=>{
@@ -30,8 +70,7 @@ function makeRequest(body) {
     assert(typeof content==='string' && Buffer.byteLength(JSON.stringify({role:m.role,content}))<=24000);
     return {role:m.role,content};
   });
-  assert.equal(messages.filter(m=>m.role==='user').length,1);
-  assert.equal(messages.find(m=>m.role==='user').content,prompt);
+  assertSyntheticHistory(messages,fixtureCwd);
   const request={request_id:requestId,model,messages,tools:[],max_output_tokens:body.max_tokens??body.max_completion_tokens,stream:false,retries:0,paid_fallback:false};
   assert(request.max_output_tokens>=1 && request.max_output_tokens<=budget);
   assert(Buffer.byteLength(JSON.stringify(request))<=96000);
@@ -141,6 +180,7 @@ async function run(label,{key=true,api,baseURL=endpoint}={}) {
   const dir=await mkdtemp('/tmp/dsh-provider-');
   const home=join(dir,'home'), dsh=join(dir,'dsh'), cwd=join(dir,'fixture');
   await Promise.all([mkdir(home),mkdir(dsh),mkdir(cwd)]);
+  fixtureCwd=cwd;
   const overlay=join(dir,'provider.yml');
   // JSON is a valid YAML 1.2 document; no executable configuration tags.
   await writeFile(overlay,JSON.stringify([...patch(baseURL,api),
