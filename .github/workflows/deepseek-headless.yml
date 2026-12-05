@@ -1,0 +1,74 @@
+name: DeepSeek headless qualification
+on:
+  push:
+    branches: [qualify/deepseek-headless-1]
+    paths: ['.github/workflows/deepseek-headless.yml']
+  pull_request:
+    paths: ['.github/workflows/deepseek-headless.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install pinned stock CLI in disposable container
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=node:24-bookworm
+          docker pull "$image"
+          image_id=$(docker image inspect --format '{{.Id}}' "$image")
+          docker image inspect --format '{{json .RepoDigests}}' "$image"
+          echo "IMAGE_ID=$image_id" >> "$GITHUB_ENV"
+          uname -a
+          nproc
+          free -m
+          df -h /
+          docker volume create dsh-qualification
+          docker run --rm --mount source=dsh-qualification,target=/opt/dsh "$image_id" bash -euc '
+            cd /opt/dsh
+            node --version
+            npm --version
+            npm view @deepseek-ai/dsh@0.2.2-rc.5 name version license engines repository dist.integrity dist.tarball --json
+            npm init -y >/dev/null
+            npm install --engine-strict --save-exact --no-audit --no-fund @deepseek-ai/dsh@0.2.2-rc.5
+            node -e "const p=require(\"./node_modules/@deepseek-ai/dsh/package.json\"); if(p.version!==\"0.2.2-rc.5\" || p.license!==\"MIT\") process.exit(1); console.log(JSON.stringify({name:p.name,version:p.version,license:p.license,engines:p.engines,repository:p.repository}))"
+            sha256sum package-lock.json
+            npm ls @deepseek-ai/dsh --depth=0
+          '
+      - name: Exercise stock headless profile without network or credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            --mount source=dsh-qualification,target=/opt/dsh,readonly \
+            "$IMAGE_ID" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home DSH_HOME=/tmp/dsh DSH_TELEMETRY_DISABLED=1 CI=true bash -euc '
+              mkdir -p "$HOME" "$DSH_HOME" /tmp/fixture
+              cd /tmp/fixture
+              printf "synthetic qualification fixture\n" > fixture.txt
+              cli=/opt/dsh/node_modules/.bin/dsh
+              "$cli" --version
+              "$cli" --help
+              timeout 60 "$cli" --profile headless --dump-config >/tmp/config.yml
+              test -s /tmp/config.yml
+              sha256sum /tmp/config.yml
+              timeout 60 "$cli" --profile headless --help
+              set +e
+              timeout --kill-after=5 60 "$cli" --profile headless "Read fixture.txt and return its text." >/tmp/fixture.log 2>&1
+              status=$?
+              set -e
+              cat /tmp/fixture.log
+              printf "HEADLESS_FIXTURE_EXIT=%s\n" "$status"
+              if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then exit 1; fi
+              if [ "$status" -eq 0 ]; then
+                echo "Unexpected success without a configured provider; inspect before acceptance."
+                exit 1
+              fi
+              echo "Fixture returned nonzero; manually verify diagnostic is the expected provider-unavailable condition."
+            '
+      - name: Cleanup
+        if: always()
+        run: docker volume rm -f dsh-qualification
