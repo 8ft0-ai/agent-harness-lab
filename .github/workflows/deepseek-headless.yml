@@ -13,6 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - name: Install pinned stock CLI in disposable container
         shell: bash
         run: |
@@ -73,6 +76,16 @@ jobs:
               grep -F "MISSING_CREDENTIAL: llm-deepseek: no API key for provider route" /tmp/fixture.log
               echo "PASS: stock headless task reached expected missing-credential boundary."
             '
+      - name: Qualify stock OpenAI-compatible provider against loopback mock
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 \
+            --mount source=dsh-qualification,target=/opt/dsh,readonly \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/deepseek,target=/qualification,readonly" \
+            "$IMAGE_ID" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home DSH_TELEMETRY_DISABLED=1 NARB_DISABLE_NATIVE_CACHE=1 CI=true \
+            node /qualification/provider-probe.mjs
       - name: Cleanup
         if: always()
         run: docker volume rm -f dsh-qualification
