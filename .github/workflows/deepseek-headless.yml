@@ -86,6 +86,12 @@ jobs:
             --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/deepseek,target=/qualification,readonly" \
             "$IMAGE_ID" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home DSH_TELEMETRY_DISABLED=1 NARB_DISABLE_NATIVE_CACHE=1 CI=true \
             node /qualification/provider-probe.mjs
+          docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 \
+            --mount source=dsh-qualification,target=/opt/dsh,readonly \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/deepseek,target=/qualification,readonly" \
+            "$IMAGE_ID" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/home DSH_TELEMETRY_DISABLED=1 NARB_DISABLE_NATIVE_CACHE=1 CI=true \
+            node /qualification/provider-probe.mjs --cooperative-mock
       - name: Cleanup
         if: always()
         run: docker volume rm -f dsh-qualification
