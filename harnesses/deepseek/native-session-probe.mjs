@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {mkdir,readFile,writeFile,readdir,lstat} from 'node:fs/promises';
+import {mkdir,readFile,writeFile,readdir,lstat,mkdtemp,appendFile} from 'node:fs/promises';
 import {join} from 'node:path';
 
 const [phase,revision,runId,runnerWitness,sourceRun=runId]=process.argv.slice(2);
@@ -30,7 +30,9 @@ const checkLog=(b,id)=>{
   assert(b.includes(Buffer.from(canary)),'missing synthetic history');
   return rows;
 };
-let count=0, faults=[];
+const interruptPrompt='Begin the synthetic interruption test. Do not use tools.';
+const recoveryPrompt='Recover from the interrupted turn and repeat the first completed answer. Do not use tools.';
+let count=0, faults=[], behavior='normal', heldResponse, notifyHeld;
 const server=createServer(async(req,res)=>{
   try {
     count++;
@@ -52,8 +54,16 @@ const server=createServer(async(req,res)=>{
       const n=texts.findIndex(m=>m.role==='user'&&m.text===resumePrompt);
       assert(u>=0&&a>u&&n>a,'native prior user/assistant history absent or out of order');
       assert.equal(texts.filter(m=>m.role==='user'&&m.text===seedPrompt).length,1);
-      assert.equal(texts.filter(m=>m.role==='assistant'&&m.text===canary).length,1);
+      assert.equal(texts.filter(m=>m.role==='assistant'&&m.text===canary).length,behavior==='normal'?1:2);
       assert.equal(texts.filter(m=>m.role==='user'&&m.text===resumePrompt).length,1);
+      if(behavior==='hold'){
+        assert(texts.some(m=>m.role==='user'&&m.text===interruptPrompt));
+        heldResponse=res;notifyHeld();return; // no assistant answer or tool effects
+      }
+      if(behavior==='recover'){
+        assert(texts.some(m=>m.role==='user'&&m.text===recoveryPrompt));
+        assert(texts.some(m=>m.role==='user'&&m.text===interruptPrompt));
+      }
       answer=texts[a].text; // derived from replayed assistant history, not new prompt
     }
     res.writeHead(200,{'content-type':'text/event-stream'});
@@ -73,25 +83,32 @@ try{
   await writeFile(overlay,JSON.stringify([
     {id:'llm-deepseek',disabled:true},{id:'session-title-llm',disabled:true},
     {id:'agent-default-model',config:{provider:route,model}},
-    {id:'llm-pi-ai',config:{providers:{[route]:{apiKeyEnv:'QUALIFICATION_API_KEY',api:'openai-completions',baseURL:'http://127.0.0.1:'+server.address().port+'/v1',retryPolicy:{mode:'normal',maxRetries:0},streamIdleTimeoutMs:5000,models:[{id:model,contextWindow:32768,maxTokens:128,input:['text'],reasoningEfforts:false}]}}}},
+    {id:'llm-pi-ai',config:{providers:{[route]:{apiKeyEnv:'QUALIFICATION_API_KEY',api:'openai-completions',baseURL:'http://127.0.0.1:'+server.address().port+'/v1',retryPolicy:{mode:'normal',maxRetries:0},streamIdleTimeoutMs:60000,models:[{id:model,contextWindow:32768,maxTokens:128,input:['text'],reasoningEfforts:false}]}}}},
     {id:'session-persistence-jsonl',config:{root:store,compression:'none'}},
   ]));
-  async function run(prompt,id,dir=cwd){
-    count=0;faults=[];
+  async function startRun(prompt,id,dir=cwd,reset=true){
+    if(reset){count=0;faults=[];}
+    const initialCount=count;
+    const isolated=await mkdtemp(join(root,'process-'));
+    await mkdir(join(isolated,'home'));await mkdir(join(isolated,'dsh'));
     const args=['--profile','headless','--patch',overlay,'--json','--approval-policy','never'];
     if(id)args.push('--session-id',id);
     args.push(prompt);
-    const child=spawn(cli,args,{cwd:dir,env:{PATH:process.env.PATH,HOME:join(root,'home'),DSH_HOME:join(root,'dsh'),DSH_TELEMETRY_DISABLED:'1',NARB_DISABLE_NATIVE_CACHE:'1',CI:'true',QUALIFICATION_API_KEY:key},stdio:['ignore','pipe','pipe']});
+    const child=spawn(cli,args,{cwd:dir,env:{PATH:process.env.PATH,HOME:join(isolated,'home'),DSH_HOME:join(isolated,'dsh'),DSH_TELEMETRY_DISABLED:'1',NARB_DISABLE_NATIVE_CACHE:'1',CI:'true',QUALIFICATION_API_KEY:key},stdio:['ignore','pipe','pipe']});
     let out='',err='',over=false;
     const collect=(which,x)=>{if(which==='out')out+=x;else err+=x;if(out.length+err.length>1000000){over=true;child.kill('SIGKILL');}};
     child.stdout.on('data',x=>collect('out',x));child.stderr.on('data',x=>collect('err',x));
     let timed=false;const timer=setTimeout(()=>{timed=true;child.kill('SIGKILL');},90000);
-    let code;try{code=await new Promise((ok,fail)=>{child.once('error',fail);child.once('close',ok);});}finally{clearTimeout(timer);}
-    assert(!over&&!timed,'CLI resource bound');
-    assert.deepEqual(faults,[],'loopback provider fixture');
-    const events=out.trim().split('\n').filter(Boolean).map(JSON.parse);
-    return {code,events,err,count};
+    const done=(async()=>{
+      let status;try{status=await new Promise((ok,fail)=>{child.once('error',fail);child.once('close',(code,signal)=>ok({code,signal}));});}finally{clearTimeout(timer);}
+      assert(!over&&!timed,'CLI resource bound');
+      assert.deepEqual(faults,[],'loopback provider fixture');
+      const events=out.trim().split('\n').filter(Boolean).map(JSON.parse);
+      return {...status,events,err,count:count-initialCount};
+    })();
+    return {child,done};
   }
+  async function run(prompt,id,dir=cwd,reset=true){return (await startRun(prompt,id,dir,reset)).done;}
   function completed(result,id){
     assert.equal(result.code,0,result.err.slice(0,1500));
     assert.equal(result.count,1);assert.equal(result.events[0].type,'session');
@@ -146,5 +163,57 @@ try{
     const after=await readFile(dest);checkLog(after,manifest.sessionId);
     assert(after.length>bytes.length);assert.deepEqual(after.subarray(0,bytes.length),bytes,'committed prefix altered');
     console.log(JSON.stringify({phase,id:manifest.sessionId,sourceRun,runId,sourceRunner:manifest.runnerWitness,runnerWitness,distinctRuns:sourceRun!==runId,requests:1,priorHistoryReplayed:true,priorBytesPreserved:true,missingSessionRejected:true,wrongCwdRejected:true,bytes:after.length}));
+
+
+    // A genuine SIGKILL of a live writer, with an unanswered provider request.
+    behavior='hold';
+    let timer;
+    const requestHeld=new Promise((resolve,reject)=>{
+      notifyHeld=()=>{clearTimeout(timer);resolve();};
+      timer=setTimeout(()=>reject(Error('holder never reached provider')),30000);
+    });
+    const holder=await startRun(interruptPrompt,manifest.sessionId);
+    let interrupted;
+    try{
+      await Promise.race([requestHeld,holder.done.then(()=>{throw Error('holder exited before interruption');})]);
+      const committed=await readFile(dest);
+      const committedRows=checkLog(committed,manifest.sessionId);
+      assert.deepEqual(committed.subarray(0,after.length),after,'holder rewrote prior prefix');
+      assert(committed.includes(Buffer.from(interruptPrompt)),'interrupted task was not durable');
+      assert.equal(committedRows.at(-1).type==='turn/end',false,'interrupted turn already terminal');
+      assert.equal(count,1);
+      const contender=await run('Concurrent writer must be refused.',manifest.sessionId,cwd,false);
+      assert.equal(contender.code,1);
+      assert.equal(contender.count,0,'contender reached provider');
+      assert(/already owned|already.*(?:writer|write|open)|another (?:process|writer|owner)|SESSION_ALREADY_OWNED/i.test(contender.err+JSON.stringify(contender.events)),'no ownership diagnostic');
+      assert.deepEqual(await readFile(dest),committed,'contender changed committed history');
+      assert(holder.child.kill('SIGKILL'),'holder was not alive at interruption');
+      const killed=await holder.done;
+      assert.equal(killed.signal,'SIGKILL');assert.equal(killed.code,null);assert.equal(killed.count,1);
+      interrupted=await readFile(dest);
+      assert.deepEqual(interrupted,committed,'unexpected append after held request');
+      console.log(JSON.stringify({verified:'same-filesystem-writer-exclusion-and-interruption',contenderRequests:0,holderRequests:1,holderSignal:killed.signal,committedBytes:interrupted.length}));
+    }finally{
+      clearTimeout(timer);
+      if(holder.child.exitCode===null&&holder.child.signalCode===null){holder.child.kill('SIGKILL');await holder.done.catch(()=>{});}
+      heldResponse?.destroy();
+    }
+    // Inject a partial physical JSONL row after the real killed writer. This
+    // represents a torn append, not a claim that SIGKILL itself tore a row.
+    const torn=Buffer.from('{"type":"synthetic-torn-tail"');
+    await appendFile(dest,torn);
+    assert.deepEqual(await readFile(dest),Buffer.concat([interrupted,torn]));
+    behavior='recover';
+    const recovered=await run(recoveryPrompt,manifest.sessionId);
+    completed(recovered,manifest.sessionId);
+    const repaired=await readFile(dest), repairedRows=checkLog(repaired,manifest.sessionId);
+    assert.deepEqual(repaired.subarray(0,interrupted.length),interrupted,'recovery rewrote committed prefix');
+    assert(!repaired.includes(torn),'torn row was retained');
+    const oldRows=checkLog(interrupted,manifest.sessionId);
+    const newRows=repairedRows.slice(oldRows.length);
+    const closed=newRows.find(r=>r.type==='turn/end');
+    assert(closed && closed.data?.reason?.kind!=='completed','interrupted turn not closed as non-completed');
+    assert.equal(newRows.filter(r=>r.type==='turn/end'&&r.data?.reason?.kind==='completed').length,1,'recovery terminal count');
+    console.log(JSON.stringify({verified:'native-crash-recovery-and-torn-tail',sessionId:manifest.sessionId,priorBytesPreserved:true,tornTailRemoved:true,interruptionClosedAs:closed.data.reason.kind,recoveryRequests:1,finalBytes:repaired.length}));
   }
 }finally{server.closeAllConnections();await new Promise(ok=>server.close(ok));}
