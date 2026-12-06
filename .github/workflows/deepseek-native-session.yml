@@ -119,77 +119,16 @@ jobs:
             node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
             env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true NARB_DISABLE_NATIVE_CACHE=1 \
             node /qualification/native-session-probe.mjs resume "$GITHUB_SHA" "$GITHUB_RUN_ID" "$witness" "$SOURCE_RUN"
-      - name: Cleanup
-        if: always()
-        run: docker volume rm -f dsh-native
-  cross-run-replay:
-    # Bounded evidence replay of the already accepted synthetic checkpoint.
-    # Deliberately restricted to the owning PR, not forks or other PRs.
-    if: ${{ github.event_name == 'pull_request' && github.repository == '8ft0-ai/agent-harness-lab' && github.event.pull_request.number == 10 && github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        replica: [a, b]
-    steps:
-      - name: Verify source run and immutable artefact identity
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Characterise ambiguous native tool effect
         run: |
           set -euo pipefail
-          test "$GITHUB_RUN_ID" != 47589944004
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47589944004" | jq -e '.head_sha == "507a4a9fbc28c4a56c27decac8baaa0200a24aff" and .conclusion == "success" and .head_repository.full_name == "8ft0-ai/agent-harness-lab" and .path == ".github/workflows/deepseek-native-session.yml" and .run_attempt == 1'
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15961423912" | jq -e '.name == "native-session-checkpoint" and .expired == false and .workflow_run.id == 47589944004 and .digest == "sha256:e8a94014bd89c3ccb97467e2e819a77fd3d4094f1391ea4b012d1415de045a0a"'
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ea4c1e3dfcd7bb16d8618458b36af649c3857a05
-          persist-credentials: false
-      - name: Verify exact original executable tree
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = ea4c1e3dfcd7bb16d8618458b36af649c3857a05
-          test "$(git rev-parse HEAD^{tree})" = 801c14519f63df744d48b3ca7decae08e931c3df
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          artifact-ids: '15961423912'
-          merge-multiple: true
-          path: ${{ runner.temp }}/native-checkpoint
-          github-token: ${{ github.token }}
-          run-id: '47589944004'
-      - name: Verify checkpoint against recorded seed evidence
-        run: |
-          set -euo pipefail
-          printf '%s  %s\n' 92637e2dd3ffceb38f4f6ecfe2c26affbf72e2d07e599c74b62218e3ad2eeefc "$RUNNER_TEMP/native-checkpoint/session.jsonl" | sha256sum -c -
-      - name: Install exact archived dependency graph
-        run: |
-          set -euo pipefail
-          image=node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
-          docker pull "$image"
-          docker volume create dsh-native
-          docker run --rm --mount source=dsh-native,target=/opt/dsh \
-            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/deepseek/npm,target=/lock,readonly" \
-            "$image" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root CI=true bash -euc '
-              cd /opt/dsh; cp /lock/package*.json .
-              printf "%s  package-lock.json\n" e698ccc70d017fca3d65f81e18cb6bcad74b51ba89117b3eb1e7b858aa8d5035 | sha256sum -c -
-              npm ci --engine-strict --no-audit --no-fund
-              printf "%s  package-lock.json\n" e698ccc70d017fca3d65f81e18cb6bcad74b51ba89117b3eb1e7b858aa8d5035 | sha256sum -c -
-            '
-      - name: Restore identical checkpoint on independent replica
-        env:
-          REPLICA: ${{ matrix.replica }}
-        run: |
-          set -euo pipefail
-          witness=$(sha256sum /proc/sys/kernel/random/boot_id | cut -d' ' -f1)
-          echo "REPLICA=$REPLICA"
           docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
             --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 \
             --mount source=dsh-native,target=/opt/dsh,readonly \
             --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/deepseek,target=/qualification,readonly" \
-            --mount "type=bind,source=$RUNNER_TEMP/native-checkpoint,target=/transfer,readonly" \
             node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
             env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true NARB_DISABLE_NATIVE_CACHE=1 \
-            node /qualification/native-session-probe.mjs resume ea4c1e3dfcd7bb16d8618458b36af649c3857a05 "$GITHUB_RUN_ID" "$witness" 47589944004
+            node /qualification/native-effect-probe.mjs
       - name: Cleanup
         if: always()
         run: docker volume rm -f dsh-native
