@@ -19,7 +19,8 @@ const transfer='/transfer', cli='/opt/dsh/node_modules/.bin/dsh';
 const model='nvidia/nemotron-3.5-lightning-30b-a3b', route='qualification-native';
 const key='synthetic-native-only', seedPrompt='Return exactly SESSION_CANARY_73C18. Do not use tools.';
 const canary='SESSION_CANARY_73C18', resumePrompt='Repeat your previous answer exactly. Do not use tools.';
-const requestId=live?'dsh-20261206-native-'+phase+'-01':'dsh-native-mock-'+phase;
+const budget=512;
+const requestId=live?'dsh-20261206-native-'+phase+'-02':'dsh-native-mock-'+phase;
 let relayResult;
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const lock='e698ccc70d017fca3d65f81e18cb6bcad74b51ba89117b3eb1e7b858aa8d5035';
@@ -75,12 +76,13 @@ function makeRequest(body){
   assert.deepEqual(history.filter(m=>!(m.role==='user'&&m.content===reminder)),required);
   assert(history.filter(m=>m.role==='user'&&m.content===reminder).length<=2);
   const request={request_id:requestId,model,messages,tools:[],max_output_tokens:body.max_tokens??body.max_completion_tokens,stream:false,retries:0,paid_fallback:false};
-  assert(Number.isInteger(request.max_output_tokens)&&request.max_output_tokens>=1&&request.max_output_tokens<=128);
+  assert(Number.isInteger(request.max_output_tokens)&&request.max_output_tokens>=1&&request.max_output_tokens<=budget);
   assert(Buffer.byteLength(JSON.stringify(request))<=96000);
   return request;
 }
 function validateReply(request,r) {
   assert(r && r.request_id===request.request_id,'response correlation');
+  assert(!r.failure,'relay rejected the provider response');
   assert(r.model===model && r.reported_model===model && r.model_identity_status==='exact_identifier','model identity');
   assert.equal(r.finish_reason,'stop','provider finish');
   assert.equal(r.message?.role,'assistant');
@@ -97,7 +99,7 @@ function validateReply(request,r) {
 async function receive(request) {
   if(!live) {
     const mock={request_id:request.request_id,model,reported_model:model,model_identity_status:'exact_identifier',message:{role:'assistant',content:canary},finish_reason:'stop',usage:{input_tokens:11,output_tokens:3,total_tokens:14},usage_status:'provider_reported',charge_evidence:'provider_reported_zero',cost_status:'unverified'};
-    for(const bad of [{...mock,request_id:'other'},{...mock,reported_model:'other'},{...mock,usage_status:'incomplete'},{...mock,usage:{input_tokens:11,output_tokens:129,total_tokens:140}},{...mock,charge_evidence:'provider_reported_nonzero'}])assert.throws(()=>validateReply(request,bad));
+    for(const bad of [{...mock,request_id:'other'},{...mock,reported_model:'other'},{...mock,usage_status:'incomplete'},{...mock,usage:{input_tokens:11,output_tokens:513,total_tokens:524}},{...mock,charge_evidence:'provider_reported_nonzero'}])assert.throws(()=>validateReply(request,bad));
     return validateReply(request,mock);
   }
   // This is a manual, credential-free handoff to the existing MCP interface.
@@ -126,7 +128,7 @@ const server=createServer(async(req,res)=>{
     let body=''; for await(const chunk of req){body+=chunk;assert(body.length<512000);}
     const b=JSON.parse(body);
     assert.equal(b.model,model); assert.equal(b.stream,true);
-    assert(Number.isInteger(b.max_tokens??b.max_completion_tokens)&&(b.max_tokens??b.max_completion_tokens)<=128);
+    assert(Number.isInteger(b.max_tokens??b.max_completion_tokens)&&(b.max_tokens??b.max_completion_tokens)<=budget);
     const request=makeRequest(b);
     relayResult=await receive(request);
     const answer=relayResult.content;
@@ -147,7 +149,7 @@ try{
   await writeFile(overlay,JSON.stringify([
     {id:'llm-deepseek',disabled:true},{id:'session-title-llm',disabled:true},
     {id:'agent-default-model',config:{provider:route,model}},
-    {id:'llm-pi-ai',config:{providers:{[route]:{apiKeyEnv:'QUALIFICATION_API_KEY',api:'openai-completions',baseURL:'http://127.0.0.1:'+server.address().port+'/v1',retryPolicy:{mode:'normal',maxRetries:0},streamIdleTimeoutMs:live?150000:5000,models:[{id:model,contextWindow:32768,maxTokens:128,input:['text'],reasoningEfforts:false}]}}}},
+    {id:'llm-pi-ai',config:{providers:{[route]:{apiKeyEnv:'QUALIFICATION_API_KEY',api:'openai-completions',baseURL:'http://127.0.0.1:'+server.address().port+'/v1',retryPolicy:{mode:'normal',maxRetries:0},streamIdleTimeoutMs:live?150000:5000,models:[{id:model,contextWindow:32768,maxTokens:budget,input:['text'],reasoningEfforts:false}]}}}},
     {id:'session-persistence-jsonl',config:{root:store,compression:'none'}},
   ]));
   async function startRun(prompt,id,dir=cwd,reset=true){
