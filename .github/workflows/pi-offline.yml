@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Acquire pinned Pi and record dependency graph
+      - name: Install frozen Pi dependency graph
         run: |
           set -euo pipefail
           image=node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
@@ -23,13 +23,15 @@ jobs:
           docker volume create pi-qualification
           mkdir -m 0777 "$RUNNER_TEMP/pi-evidence"
           docker run --rm --mount source=pi-qualification,target=/opt/pi \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi/npm,target=/lock,readonly" \
             --mount "type=bind,source=$RUNNER_TEMP/pi-evidence,target=/evidence" \
             "$image" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root CI=true bash -euc '
               cd /opt/pi
-              node -e "const [a,b]=process.versions.node.split(\".\").map(Number); if(a<22||(a===22&&b<19))process.exit(1)"
-              printf "%s\n" "{\"private\":true,\"dependencies\":{\"@earendil-works/pi-coding-agent\":\"1.8.0\"}}" > package.json
-              npm install --package-lock-only --ignore-scripts --engine-strict --no-audit --no-fund
+              test "$(node --version)" = v24.23.0
+              cp /lock/package*.json .
+              printf "%s  package.json\n%s  package-lock.json\n" d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff 086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f | sha256sum -c -
               npm ci --ignore-scripts --engine-strict --no-audit --no-fund
+              printf "%s  package.json\n%s  package-lock.json\n" d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff 086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f | sha256sum -c -
               node -p "require(\"./node_modules/@earendil-works/pi-coding-agent/package.json\").version" | grep -x 1.8.0
               cp package.json package-lock.json /evidence/
               node --version > /evidence/node-version.txt
