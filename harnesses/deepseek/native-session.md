@@ -1,12 +1,14 @@
 # Native session qualification (#3)
 
+Status: **Qualification evidence recorded; integration and permanent workflow acceptance pending.** Native identity/checkpoint integrity, separate-runner and historical cross-workflow offline continuation, interrupted execution recovery and same-filesystem writer exclusion passed. Mediated live continuation is a recorded PASS across separate local containers. Distributed writer exclusion is unsupported; exactly-once external effects are disproved by a synthetic counterexample. Actual provider billing remains unverified. No new hosted inference is required or authorised.
+
 Candidate: stock DeepSeek Harness 0.2.2-rc.5, pinned Linux x64 image and archived npm lockfile. Upstream headless README documents --session-id and exact cwd binding; JSONL persistence is authoritative, derived SQLite search and projection cache are not checkpoint inputs.
 
 The seed process completes a synthetic loopback task and exports only a manifest and its exact v4 JSONL log. A new disposable runner restores that log at the canonical project/session path with a fresh home, fresh configuration, fresh derived state, and the same /tmp/fixture cwd. Its new prompt does not contain the previous answer. The local provider fixture only returns the old answer if the actual wire history contains the prior user and assistant messages in order and exactly once. Acceptance requires exact session identity, completed terminal event, exit zero, one request per successful turn, byte-identical committed prefix, and fail-closed rejection of missing sessions, wrong cwd, modified bytes, traversal and revision mismatch. No actual inference or tool execution occurs.
 
 PR CI exercises two distinct hosted runners in one workflow run. Once the workflow is available on the default branch, dispatch it at the same commit with no source_run to generate a seed, then dispatch again with that successful run ID. The restore job verifies the source workflow, commit, repository and run status and requires a distinct boot-ID digest, with explicit run IDs in evidence. Artefacts expire after three days. A same-run result is not cross-workflow-run acceptance. The boot-ID digest is a runner-distinction witness, not an attestation of hardware identity.
 
-Interruption recovery, concurrent writers, duplicate external effects and real-model continuation remain separate acceptance gaps. This experiment demonstrates only offline synthetic native-history portability if the gates pass; no live request is authorised by it. No private state or real credentials may be used. The local test, if performed, is separate-container evidence, not separate hosted runners.
+The offline seed/restore acceptance is recorded below, alongside separate crash, writer-exclusion, external-effect and mediated model evidence. The permanent default-branch workflow must still be exercised after independently accepted, owner-authorised integration: dispatch the seed workflow and then restore using that seed run ID at the same immutable integrated revision. Historical replay acceptance does not substitute for this final check. No private state or real credentials may be used. Local separate-container evidence is not hosted-runner evidence.
 
 ## Crash and writer-exclusion qualification
 
@@ -22,7 +24,7 @@ A separate offline probe uses the actual stock native bash tool with a fixed syn
 
 ## Accepted native external-effect evidence
 
-CI [47601546568](https://github.com/8ft0-ai/agent-harness-lab/actions/runs/47601546568), resume job 145931000160: one synthetic effect observed before SIGKILL with no committed tool result; intentionally repeated semantic operation on resumed session with a new call ID, resulting in two effect lines. Committed session prefix preserved. Native exactly-once effects are not established; supervisory reconciliation/idempotency is required. No automatic replay is asserted.
+CI [47601546568](https://github.com/8ft0-ai/agent-harness-lab/actions/runs/47601546568), resume job 145931000160: one synthetic effect observed before SIGKILL with no committed tool result; intentionally repeated semantic operation on resumed session with a new call ID, resulting in two effect lines. Committed session prefix preserved. Native exactly-once external effects are disproved for this scenario; supervisory reconciliation/idempotency is required. No automatic replay is asserted.
 
 ## Mediated model continuation
 
@@ -31,3 +33,15 @@ A separate probe reuses the accepted provider relay and native checkpoint manife
 ### Bounded retry amendment
 
 The first authorised seed request (-01) returned provider_content; no accepted response or usage receipt, no resume request. The attempt remains consumed. The new -02 seed/resume IDs and 512-token per-turn cap allow additional reasoning headroom without changing tool-free mode, no retries or paid fallback. The cause of the earlier invalid content remains unverified. The supervisor must not dispatch the second request without a valid completed seed. The existing transport can still reject without diagnostic details until the separately governed Agentctl enhancement is released.
+
+### Recorded mediated live continuation result (6 December 2026 AEDT)
+
+Historical evidence only; no further hosted inference is authorised. [Failed seed receipt](https://github.com/8ft0-ai/agent-harness-lab/pull/10#issuecomment-7450913726) and [successful bounded retry receipt](https://github.com/8ft0-ai/agent-harness-lab/pull/10#issuecomment-7451188876) record three total inference attempts:
+
+| Request ID | Candidate | Output cap | Outcome | Input / output / total tokens |
+|---|---|---:|---|---|
+| `dsh-20261206-native-seed-01` | `df6234f64ff5611a71a51869dcf97f280de9a9a2` | 128 | `provider_content`; no accepted response or usage; consumed attempt; resume not dispatched | unknown / unknown / unknown |
+| `dsh-20261206-native-seed-02` | `cabe751f27bbd4bccd121380d6aae30ec595984a` | 512 | PASS; stop; exit 0; 52.90 s | 763 / 133 / 896 |
+| `dsh-20261206-native-resume-02` | `cabe751f27bbd4bccd121380d6aae30ec595984a` | 512 | PASS; stop; exit 0; 54.20 s | 798 / 63 / 861 |
+
+Both accepted requests used exact NVIDIA Lightning (`nvidia/nemotron-3.5-lightning-30b-a3b`), tool-free mediation, no automatic retries and no paid fallback. Known usage totals 1,561 input / 196 output / 1,757 tokens; the failed attempt's usage is unknown and excluded from these totals. All three attempts have unverified actual billing. The successful seed checkpoint was 28,168 bytes (SHA-256 `4523049932a5c2971db92c4c9324c61c3aca76dfbd68b3017bbfd8a97222dd38`); the separate resume container adopted the same session `session-e29c3970-e4cf-4c01-ba95-54d9204a469f`, validated digest/allowlist/path/revision, replayed the prior assistant message in actual wire history, preserved the exact committed prefix, and completed with 50,715 bytes. The seed output exceeding 128 tokens supports but does not prove the earlier failure's cause. The recorded PASS is mediated live continuation across disposable local containers, not native direct provider qualification or live GitHub-hosted continuation. These are historical reported aggregates, not an independent inspection of raw provider receipts.

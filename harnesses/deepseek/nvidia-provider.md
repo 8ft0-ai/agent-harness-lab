@@ -1,6 +1,8 @@
 # NVIDIA provider qualification (#2)
 
-Status: **candidate offline test, not live-qualified**.
+Status: **PARTIAL — offline and mediated one-shot tool-free NVIDIA qualification passed; native route and actual billing remain unqualified**.
+
+[PR #9](https://github.com/8ft0-ai/agent-harness-lab/pull/9) was independently reviewed GO on 8 December 2026 at head `228ec79dd98a099e6dc4962eed0ffc70961b7eb0` and squash merged as `7988311550d125a51769c0a8d25e6d2528b03420`. [Exact-head offline CI](https://github.com/8ft0-ai/agent-harness-lab/actions/runs/47583436873) passed. The [recorded live acceptance](https://github.com/8ft0-ai/agent-harness-lab/pull/9#issuecomment-7447839560) reports one mediated Lightning request, 778 input and 103 output tokens (881 total), a 128-token output cap, zero retries, no paid fallback, and successful stock harness completion with matching durable usage. Charge evidence was absent; actual cost is unverified. Native streaming, tool calling, model-specific context/reasoning configuration, unattended relay and native session continuation remain outside this acceptance. The review inspected source, lockfile and CI metadata; original live receipt bytes were not independently inspected.
 
 The native route is the preferred hypothesis. NVIDIA publishes the hosted Chat Completions endpoint at https://integrate.api.nvidia.com/v1/chat/completions and the model identifier nvidia/nemotron-3.5-lightning-30b-a3b (https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3-5-lightning-30b-a3b-infer). Public model availability is not evidence of an individual free entitlement.
 
@@ -8,7 +10,7 @@ The native route is the preferred hypothesis. NVIDIA publishes the hosted Chat C
 
 The existing pinned headless workflow installs the exact release, checks the archived dependency digest before and after npm ci, and runs provider-probe.mjs in the same pinned container without external networking. The probe configures the stock llm-pi-ai route against an in-process loopback HTTP fixture, with a synthetic credential reference, a single model, a conservative declared 32,768 context limit, and a 128-token output cap. Neither declared limit is a claim about the actual hosted model. A successful run must prove exact wire model identity, streaming, durable token accounting and terminal success. Missing credentials, rejected credentials, provider 503 and invalid protocol must fail closed. The probe checks one request maximum per contacted case. Fresh temporary home and session directories prevent ambient credentials and state. It sends no live provider requests, enables no paid fallback and publishes only synthetic evidence.
 
-The candidate overlay is generated in the probe; its fields are derived from upstream provider documentation and must be accepted by the exact pinned runtime before use. No custom provider adapter is added. The complete replacement candidate lockfile is archived in npm/. The earlier unarchived graph is not claimed to have been recovered; the replacement requires fresh offline qualification.
+The candidate overlay is generated in the probe; its fields are derived from upstream provider documentation and must be accepted by the exact pinned runtime before use. No custom provider adapter is added. The complete replacement candidate lockfile is archived in npm/. The earlier unarchived graph is not claimed to have been recovered; the replacement passed fresh offline qualification in the exact-head CI linked above.
 
 ## Live qualification (separate authorisation)
 
