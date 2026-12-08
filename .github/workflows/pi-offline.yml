@@ -1,0 +1,57 @@
+name: Pi offline qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pi-offline.yml'
+      - 'harnesses/pi/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Acquire pinned Pi and record dependency graph
+        run: |
+          set -euo pipefail
+          image=node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
+          docker pull "$image"
+          docker volume create pi-qualification
+          mkdir -m 0777 "$RUNNER_TEMP/pi-evidence"
+          docker run --rm --mount source=pi-qualification,target=/opt/pi \
+            --mount "type=bind,source=$RUNNER_TEMP/pi-evidence,target=/evidence" \
+            "$image" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root CI=true bash -euc '
+              cd /opt/pi
+              node -e "const [a,b]=process.versions.node.split(\".\").map(Number); if(a<22||(a===22&&b<19))process.exit(1)"
+              printf "%s\n" "{\"private\":true,\"dependencies\":{\"@earendil-works/pi-coding-agent\":\"1.8.0\"}}" > package.json
+              npm install --package-lock-only --ignore-scripts --engine-strict --no-audit --no-fund
+              npm ci --ignore-scripts --engine-strict --no-audit --no-fund
+              node -p "require(\"./node_modules/@earendil-works/pi-coding-agent/package.json\").version" | grep -x 1.8.0
+              cp package.json package-lock.json /evidence/
+              node --version > /evidence/node-version.txt
+              cd /evidence; sha256sum package.json package-lock.json > SHA256SUMS
+            '
+      - name: Exercise actual Pi without network or credentials
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            --mount source=pi-qualification,target=/opt/pi,readonly \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi,target=/qualification,readonly" \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true node /qualification/offline-probe.mjs \
+            | tee "$RUNNER_TEMP/pi-evidence/probe.jsonl"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: pi-offline-evidence
+          path: ${{ runner.temp }}/pi-evidence/
+          retention-days: 3
+          if-no-files-found: error
+      - name: Cleanup
+        if: always()
+        run: docker volume rm -f pi-qualification
