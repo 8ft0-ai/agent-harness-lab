@@ -1,0 +1,134 @@
+name: DeepSeek native session qualification
+on:
+  pull_request:
+    paths: ['.github/workflows/deepseek-native-session.yml', 'harnesses/deepseek/**']
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: 'Successful seed run ID at this exact commit; empty runs seed and same-run restore'
+        required: false
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: native-session-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  seed:
+    if: ${{ !inputs.source_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install exact archived dependency graph
+        run: |
+          set -euo pipefail
+          image=node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
+          docker pull "$image"
+          docker volume create dsh-native
+          docker run --rm --mount source=dsh-native,target=/opt/dsh \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/deepseek/npm,target=/lock,readonly" \
+            "$image" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root CI=true bash -euc '
+              cd /opt/dsh; cp /lock/package*.json .
+              printf "%s  package-lock.json\n" e698ccc70d017fca3d65f81e18cb6bcad74b51ba89117b3eb1e7b858aa8d5035 | sha256sum -c -
+              npm ci --engine-strict --no-audit --no-fund
+              printf "%s  package-lock.json\n" e698ccc70d017fca3d65f81e18cb6bcad74b51ba89117b3eb1e7b858aa8d5035 | sha256sum -c -
+            '
+      - run: mkdir -m 0777 "$RUNNER_TEMP/native-checkpoint"
+      - name: seed native session in isolated stock runtime
+        env:
+          SOURCE_RUN: ${{ inputs.source_run || github.run_id }}
+        run: |
+          set -euo pipefail
+          witness=$(sha256sum /proc/sys/kernel/random/boot_id | cut -d' ' -f1)
+          docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 \
+            --mount source=dsh-native,target=/opt/dsh,readonly \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/deepseek,target=/qualification,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/native-checkpoint,target=/transfer" \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true NARB_DISABLE_NATIVE_CACHE=1 \
+            node /qualification/native-session-probe.mjs seed "$GITHUB_SHA" "$GITHUB_RUN_ID" "$witness" "$SOURCE_RUN"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-session-checkpoint
+          path: ${{ runner.temp }}/native-checkpoint/
+          retention-days: 3
+          if-no-files-found: error
+      - name: Cleanup
+        if: always()
+        run: docker volume rm -f dsh-native
+  resume:
+    needs: seed
+    if: ${{ always() && (needs.seed.result == 'success' || (needs.seed.result == 'skipped' && inputs.source_run)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate explicit cross-run source
+        if: ${{ inputs.source_run }}
+        env:
+          SOURCE_RUN: ${{ inputs.source_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ && "$SOURCE_RUN" != "$GITHUB_RUN_ID" ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '.head_sha == $sha and .conclusion == "success" and .head_repository.full_name == $repo and .path == ".github/workflows/deepseek-native-session.yml"'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: ${{ !inputs.source_run }}
+        with:
+          name: native-session-checkpoint
+          path: ${{ runner.temp }}/native-checkpoint
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: ${{ inputs.source_run }}
+        with:
+          name: native-session-checkpoint
+          path: ${{ runner.temp }}/native-checkpoint
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run }}
+      - name: Install exact archived dependency graph
+        run: |
+          set -euo pipefail
+          image=node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
+          docker pull "$image"
+          docker volume create dsh-native
+          docker run --rm --mount source=dsh-native,target=/opt/dsh \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/deepseek/npm,target=/lock,readonly" \
+            "$image" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root CI=true bash -euc '
+              cd /opt/dsh; cp /lock/package*.json .
+              printf "%s  package-lock.json\n" e698ccc70d017fca3d65f81e18cb6bcad74b51ba89117b3eb1e7b858aa8d5035 | sha256sum -c -
+              npm ci --engine-strict --no-audit --no-fund
+              printf "%s  package-lock.json\n" e698ccc70d017fca3d65f81e18cb6bcad74b51ba89117b3eb1e7b858aa8d5035 | sha256sum -c -
+            '
+      - name: resume native session in isolated stock runtime
+        env:
+          SOURCE_RUN: ${{ inputs.source_run || github.run_id }}
+        run: |
+          set -euo pipefail
+          witness=$(sha256sum /proc/sys/kernel/random/boot_id | cut -d' ' -f1)
+          docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 \
+            --mount source=dsh-native,target=/opt/dsh,readonly \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/deepseek,target=/qualification,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/native-checkpoint,target=/transfer,readonly" \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true NARB_DISABLE_NATIVE_CACHE=1 \
+            node /qualification/native-session-probe.mjs resume "$GITHUB_SHA" "$GITHUB_RUN_ID" "$witness" "$SOURCE_RUN"
+      - name: Characterise ambiguous native tool effect
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 \
+            --mount source=dsh-native,target=/opt/dsh,readonly \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/deepseek,target=/qualification,readonly" \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true NARB_DISABLE_NATIVE_CACHE=1 \
+            node /qualification/native-effect-probe.mjs
+      - name: Cleanup
+        if: always()
+        run: docker volume rm -f dsh-native
