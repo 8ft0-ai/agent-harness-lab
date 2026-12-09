@@ -2,19 +2,25 @@
 
 Candidate: stock @earendil-works/pi-coding-agent 1.8.0. The initial successful run used Node v24.23.0 in the same pinned container image as DeepSeek. The exact lockfile and package manifest from that run are now committed under npm/. CI checks both SHA-256 digests before and after npm ci, with lifecycle scripts disabled. No dependency re-resolution is permitted.
 
-The actual Pi CLI runs twice in an unprivileged network-none container with a synthetic loopback OpenAI-compatible streaming provider, isolated homes, no tools or MCP, and an explicit fixture extension. Acceptance checks RPC responses, terminal event, assistant content, synthetic usage, extension marker, same native session ID, exact committed prefix and two mock requests containing the expected conversation history. No real inference, model effectiveness, external effects or billing are tested.
+The actual Pi CLI runs twice in an unprivileged network-none container with a synthetic loopback OpenAI-compatible streaming provider, isolated homes, no tools or MCP, and an explicit fixture extension. Acceptance checks RPC responses, terminal event, assistant content, synthetic usage, extension marker, same native session ID, exact committed prefix and two mock requests containing the expected conversation history. This initial probe uses no tools or external effects. Later offline extension-effect experiments are described below. No hosted inference, model effectiveness or actual provider billing is tested.
 
-| Surface | DeepSeek (existing qualification) | Pi (initial mock qualification passed) |
+| Surface | DeepSeek 0.2.2-rc.5 (recorded #3 evidence) | Pi 1.8.0 (offline #4 evidence) |
 | --- | --- | --- |
 | Control | Native headless CLI/event stream | JSON-RPC stdin/stdout |
-| Provider | Synthetic loopback and mediated NVIDIA | Custom OpenAI-compatible model configuration |
-| Extension | Harness-specific plugins | Explicit TypeScript lifecycle extension |
-| Continuation | Native v4 JSONL; exact cwd and session ID | Explicit session path and RPC state |
-| Accounting | Recorded mediated usage | Synthetic provider usage mapping |
+| Provider | Synthetic loopback; mediated NVIDIA Lightning in separate local containers | Custom OpenAI-compatible synthetic loopback; live provider unqualified |
+| Extension/tool | Harness-specific plugins; native bash fixture | TypeScript lifecycle extension and explicit fixed extension tool |
+| Continuation | Native v4 JSONL, canonical session path, exact cwd and ID | Native v3 JSONL, explicit session path, exact cwd and RPC ID |
+| Separate runners/runs | Recorded offline passes | Separate runners and historical cross-workflow replay passed; permanent same-revision manual acceptance outstanding |
+| Interruption | SIGKILL recovery and injected partial-row repair passed | SIGKILL during held response passed; torn-row repair not tested |
+| Writer exclusion | Same-filesystem exclusion passed; distributed exclusion disproved | Same-filesystem and distributed exclusion unqualified |
+| Effects | Native exactly-once disproved by fixed append/retry | Native exactly-once disproved; local fixed-operation idempotency prevents duplicate |
+| Accounting | Recorded mediated usage; actual billing unverified | Synthetic usage mapping; actual billing unverified |
+
+Comparison basis: [DeepSeek native-session record](../deepseek/native-session.md) at the reviewed base abb5dc8e9e0044530b4f227d0c07d44de892a278 (historical results, not a new DeepSeek experiment). These different interfaces support a shared conceptual checkpoint manifest, not yet a shared execution adapter. Retain harness-native control, provider and session paths; require a separate reconciliation layer for consequential effects and durable private storage for real state. Do not infer model performance from these fixtures.
 
 Sources: https://www.npmjs.com/package/@earendil-works/pi-coding-agent and https://docs.pi.dev/latest/rpc-commands, https://docs.pi.dev/latest/cli, https://docs.pi.dev/latest/models-configuration, https://docs.pi.dev/latest/extensions; existing DeepSeek native-session.md.
 
-Next: qualify external-effect reconciliation; complete permanent same-revision cross-workflow acceptance after integration; qualify NVIDIA separately only after explicit authority. Same-container process restart is not cross-run acceptance. No shared abstraction or benchmark duplication.
+Next: independent review, then owner-authorised integration and permanent same-revision cross-workflow acceptance. Qualify NVIDIA separately only after explicit authority. No shared abstraction or benchmark duplication.
 
 ## Initial offline evidence
 
@@ -26,7 +32,7 @@ CI [48184115106](https://github.com/8ft0-ai/agent-harness-lab/actions/runs/48184
 
 ## Cross-runner qualification candidate
 
-The permanent PR workflow retains the original same-container test, then seeds and restores on two separate hosted jobs. The seed exports only the synthetic native JSONL and a manifest; the restore uses a read-only transfer mount, fixed cwd, fresh home, exact workflow revision/run ID, distinct boot-ID digest, frozen dependency graph, native header identity and exact byte integrity. Five negative controls reject wrong revision, same runner witness, traversal, modified bytes and wrong native ID before a provider request. The restored process must replay actual prior assistant content on the wire, preserve the native ID and committed prefix, report synthetic usage and exit successfully. The boot-ID digest is a distinction witness, not hardware attestation. Cross-runner CI passed (see below). Historical cross-workflow replay is recorded below; permanent same-revision acceptance, external-effect reconciliation and live inference remain outstanding.
+The permanent PR workflow retains the original same-container test, then seeds and restores on two separate hosted jobs. The seed exports only the synthetic native JSONL and a manifest; the restore uses a read-only transfer mount, fixed cwd, fresh home, exact workflow revision/run ID, distinct boot-ID digest, frozen dependency graph, native header identity and exact byte integrity. Five negative controls reject wrong revision, same runner witness, traversal, modified bytes and wrong native ID before a provider request. The restored process must replay actual prior assistant content on the wire, preserve the native ID and committed prefix, report synthetic usage and exit successfully. The boot-ID digest is a distinction witness, not hardware attestation. Cross-runner CI passed (see below). Historical cross-workflow replay is recorded below; permanent same-revision acceptance and live inference remain outstanding.
 
 ## Cross-runner evidence
 
@@ -48,4 +54,23 @@ CI [48208193909](https://github.com/8ft0-ai/agent-harness-lab/actions/runs/48208
 
 ## External-effect qualification candidate
 
-A separate native RPC probe uses a single explicit Pi extension tool with fixed synthetic operation fixture-001 and no built-in tools. Two arms each complete a seed, execute the fixed local effect and hold the tool response, observe the effect without a committed tool result, kill Pi, then explicitly request the same semantic operation with a different call ID on a fresh process and the same session. The raw arm appends to a disposable file; the guarded arm uses exclusive creation of a fixed operation receipt that is itself the effect, treating an existing matching receipt as already applied. The fixture records both attempts, verifies native call/result history, prior session bytes and final effect counts (two versus one). Four mock requests per arm, no external system or arbitrary command execution. This is a local idempotency demonstration, not a distributed transactional protocol or evidence of automatic retry. No claim until CI passes. Native exactly-once would be disproved by the raw counterexample, not established by successful session recovery. Source for extension API: https://docs.pi.dev/latest/extensions.
+A separate native RPC probe uses a single explicit Pi extension tool with fixed synthetic operation fixture-001 and no built-in tools. Two arms each complete a seed, execute the fixed local effect and hold the tool response, observe the effect without a committed tool result, kill Pi, then explicitly request the same semantic operation with a different call ID on a fresh process and the same session. The raw arm appends to a disposable file; the guarded arm uses exclusive creation of a fixed operation receipt that is itself the effect, treating an existing matching receipt as already applied. The fixture records both attempts, verifies native call/result history, prior session bytes and final effect counts (two versus one). Four mock requests per arm, no external system or arbitrary command execution. This is a local idempotency demonstration, not a distributed transactional protocol or evidence of automatic retry. CI passed (see evidence below). Native exactly-once is disproved for the raw counterexample, not established by successful session recovery. Source for extension API: https://docs.pi.dev/latest/extensions.
+
+## External-effect evidence
+
+CI [48212983982](https://github.com/8ft0-ai/agent-harness-lab/actions/runs/48212983982), job 147993643243, exact head b287e688813b3b58f832e61394c421535f5fdcce: PASS. Probe, seed and resume succeeded; cross_run skipped intentionally (manual-only).
+
+| Arm | Native session | Attempts | Effects | First result absent at crash | Retry result committed |
+| --- | --- | ---: | ---: | --- | --- |
+| Raw | 01a2589f-54a5-7115-b668-df3fcacff6d6 | 2 | 2 | yes | yes |
+| Idempotent | 01a2589f-58d9-71a0-9df0-ea330c910de4 | 2 | 1 | yes | yes |
+
+Raw seed/crash/final SHA-256: e0ed41af99dbedb6daf372821e8b08b9dd3b4dbd7b76297a861fd4e8f38a829c / 44d3d3817646eb496da525f6054355229e93c99fdaec638f51befefca390eba7 / 89e4a831c31c2e8cbe0f765f7d597952b6d350a323fd5c53cc9b6434ef5978f4.
+
+Idempotent seed/crash/final SHA-256: 0fa55ad002f385482a4d6397b1ac04a5d4575389d229d5bdf8aa99567aa96674 / 619b6a7b2cec37e2cbfbc075585fdbab0401b96a4fa052b3a9ebff00e193340b / 0b058b830d9edf7d1e2861ee9e1e67286bf148862460138ddeae495e49da978d.
+
+Four loopback requests per arm, same session identity and committed prefixes, distinct tool call IDs and successful explicit recovery. The guarded arm's exclusive-create receipt is itself the effect; this is not a general transaction protocol, power-loss durability test or distributed idempotency proof. Native exactly-once is false in the tested raw retry scenario. No automatic replay asserted.
+
+## Consolidated qualification disposition
+
+Offline implementation and historical qualification evidence are ready for fresh independent review, not merge approval. Dependency graph, actual RPC, local provider, lifecycle and tool extension, synthetic usage, same-container recovery, separate-runner transfer, historical cross-workflow replay, interrupted execution and external-effect counterexample/local guard passed. The final evidence-only documentation revision requires its own exact-head CI. Permanent cross-workflow acceptance must run after integration using an explicit successful source run at the exact integrated revision. Same-filesystem writer exclusion, distributed exclusion, torn writes, mid-stream response interruption, other crash windows, provider compatibility and actual billing are not qualified; no scientific superiority claim. No live inference or expenditure authorised. Do not close #4 until the applicable acceptance decision and remaining scope are resolved.
