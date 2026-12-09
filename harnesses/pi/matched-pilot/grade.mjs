@@ -1,6 +1,6 @@
 // Independent scoring interface: reads only final outputs, never model context.
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
+import {readFileSync,existsSync} from "node:fs";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 // Manually derived reference vectors. Independent reviewer must confirm before live use.
@@ -17,9 +17,11 @@ export function grade(task,text){
 }
 export function gradeRuns(root,cohort){
  const rows=cohort.order.map(([task,arm])=>{
-  const r=JSON.parse(readFileSync(join(root,task+"-"+arm,"result.json"),"utf8"));
+  const path=join(root,task+"-"+arm,"result.json");
+  if(!existsSync(path))return {task,arm,status:"not_run",correct:null,requests:null,toolCalls:null,inputTokens:null,outputTokens:null,elapsedMs:null};
+  const r=JSON.parse(readFileSync(path,"utf8"));
   assert.equal(r.task,task);assert.equal(r.arm,arm);
-  return {task,arm,status:r.status,correct:r.status==="complete"?grade(task,r.finalText):null,requests:r.requests,toolCalls:r.toolCalls,inputTokens:r.inputTokens,outputTokens:r.outputTokens,elapsedMs:r.elapsedMs};
+  return {task,arm,status:r.status,correct:r.status==="complete"?grade(task,r.finalText):r.status==="budget_limited"?false:null,requests:r.requests,toolCalls:r.toolCalls,inputTokens:r.inputTokens,outputTokens:r.outputTokens,elapsedMs:r.elapsedMs};
  });
  const pairs=cohort.tasks.map(({id})=>{const a=rows.find(r=>r.task===id&&r.arm==="A"),b=rows.find(r=>r.task===id&&r.arm==="B");return {task:id,A:a.correct,B:b.correct,delta:a.correct===null||b.correct===null?null:Number(b.correct)-Number(a.correct)};});
  return {rows,pairs,matchedComplete:pairs.filter(p=>p.delta!==null).length,Bonly:pairs.filter(p=>p.delta===1).length,Aonly:pairs.filter(p=>p.delta===-1).length};
