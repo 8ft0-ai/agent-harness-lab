@@ -76,9 +76,9 @@ async function run(root,task,arm,{live=false,budget,control=""}){
  mkdirSync(dir,{mode:0o700});const cwd=join(dir,"workspace"),agentDir=join(dir,"profile");mkdirSync(cwd,{mode:0o700});mkdirSync(agentDir,{mode:0o700});
  writeJSON(join(cwd,"task.json"),{id:task.id,instruction:task.instruction,data:task.data});
  const path=join(cwd,"task.json");
- const ledger=[],attempts=[],verification=[];let session,server,fx,timer,active=null,blocked=0,toolCalls=0,reserved=0,stopReason=null,failed=false;
+ const ledger=[],attempts=[],verification=[];let session,server,fx,timer,active=null,blocked=0,toolCalls=0,reserved=0,stopReason=null,failed=false,budgetLimited=false;
  const record=row=>{const v={seq:ledger.length+1,...row};const fd=openSync(join(dir,"journal.jsonl"),"a",0o600);try{writeSync(fd,JSON.stringify(v)+"\n");fsyncSync(fd);}finally{closeSync(fd);}ledger.push(v);};
- const reject=reason=>{record({event:"rejected",reason});failed=true;throw Error("dispatch rejected: "+reason);};
+ const reject=reason=>{record({event:"rejected",reason});if(reason==="request_ceiling"||reason==="elapsed_limit")budgetLimited=true;failed=true;throw Error("dispatch rejected: "+reason);};
  const aborter=new AbortController();const start=performance.now(),deadline=start+budget.elapsedMs;
  let finalText=null,inputTokens=0,outputTokens=0;
  try{
@@ -101,7 +101,8 @@ async function run(root,task,arm,{live=false,budget,control=""}){
   const nativeTool=session.agent.beforeToolCall;
   session.agent.beforeToolCall=async(ctx,signal)=>{
    const name=ctx.toolCall.name;toolCalls++;
-   const valid=names.includes(name)&&toolCalls<=budget.tools&&!aborter.signal.aborted&&(name!=="read"||(typeof ctx.args?.path==="string"&&(ctx.args.path==="task.json"||ctx.args.path===path)));
+   const overBudget=toolCalls>budget.tools;if(overBudget)budgetLimited=true;
+   const valid=names.includes(name)&&!overBudget&&!failed&&!aborter.signal.aborted&&(name!=="read"||(typeof ctx.args?.path==="string"&&(ctx.args.path==="task.json"||ctx.args.path===path)));
    record({event:"tool",name,allowed:valid});
    if(!valid){blocked++;failed=true;return {block:true,terminate:true,reason:"tool outside frozen task boundary"};}
    return nativeTool?.(ctx,signal);
@@ -164,11 +165,12 @@ async function run(root,task,arm,{live=false,budget,control=""}){
    return nativeStream(m,context,{...options,apiKey,fetch:guardedFetch,onProviderStreamEvent:wireEvent,maxRetries:0,maxTokens:budget.outputPerRequest,timeoutMs:budget.requestTimeoutMs,temperature:1});
   };
   record({event:"start",task:task.id,arm,mode:live?"live":"fixture",budget,model:MODEL,sourceHashes});
-  timer=setTimeout(()=>{failed=true;aborter.abort();record({event:"deadline"});void session.abort().catch(()=>{});},Math.max(1,deadline-performance.now()));
+  timer=setTimeout(()=>{if(!failed)budgetLimited=true;failed=true;aborter.abort();record({event:"deadline"});void session.abort().catch(()=>{});},Math.max(1,deadline-performance.now()));
   await session.prompt("Read task.json and solve the task. Use only the enabled tools if helpful. Return only the requested JSON object.");
  }catch(e){failed=true;record({event:"run_error",category:e?.name??"Error"});}
  finally{clearTimeout(timer);aborter.abort();session?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}}
- const status=!failed&&stopReason==="stop"&&attempts.length>0&&attempts.every(a=>a.settled)?"complete":"unsettled";
+ const allSettled=attempts.every(a=>a.settled);
+ const status=!failed&&stopReason==="stop"&&attempts.length>0&&allSettled?"complete":budgetLimited&&allSettled?"budget_limited":"unsettled";
  const result={task:task.id,arm,status,mode:live?"live":"fixture",finalText,requests:attempts.length,toolCalls,blocked,verification,inputTokens,outputTokens,unsettled:attempts.filter(a=>!a.settled).length,reserved,elapsedMs:Math.round(performance.now()-start),attempts,chargeVerified:false};
  record({event:"end",status,unsettled:result.unsettled});writeJSON(join(dir,"result.json"),result);
  if(fx){assert.deepEqual(fx.issues,[]);assert.equal(fx.wire(),attempts.length,"physical attempt mismatch");}
@@ -193,7 +195,7 @@ for(const [id,arm] of cohort.order){
  const task=cohort.tasks.find(t=>t.id===id);const result=await run(root,task,arm,{live,budget});
  if(!live){assert.equal(result.status,"complete");assert.equal(result.requests,arm==="A"?2:4);assert.equal(result.toolCalls,arm==="A"?1:3);assert.equal(result.inputTokens,23*result.requests);assert.equal(result.outputTokens,7*result.requests);if(arm==="B"){assert.equal(result.verification.length,2);assert.ok(result.verification[0].feedback.startsWith("REJECT"));assert.ok(result.verification[1].feedback.startsWith("PASS"));}}
  // A live operational failure stops the remaining cohort; never retry or replace a cell.
- else if(result.status!=="complete"){console.log(JSON.stringify({status:"STOP",task:id,arm}));process.exitCode=2;break;}
+ else if(result.status==="unsettled"){console.log(JSON.stringify({status:"STOP",task:id,arm}));process.exitCode=2;break;}
 }
 if(!live){
  const t=cohort.tasks[0];
@@ -201,6 +203,6 @@ if(!live){
   ["quota","A",FIXTURE,1],["cap","B",{...FIXTURE,requests:2},2],["cancel","A",{...FIXTURE,elapsedMs:1500,requestTimeoutMs:1000},1],
   ["identity","A",FIXTURE,1],["missing-usage","A",FIXTURE,1],["path","A",FIXTURE,1]
  ];
- for(const [control,arm,limits,count] of controls){const r=await run(root,t,arm,{budget:limits,control});assert.equal(r.status,"unsettled");assert.equal(r.requests,count);if(control==="path")assert.equal(r.blocked,1);}
+ for(const [control,arm,limits,count] of controls){const r=await run(root,t,arm,{budget:limits,control});assert.equal(r.status,control==="cap"?"budget_limited":"unsettled");assert.equal(r.requests,count);if(control==="path")assert.equal(r.blocked,1);}
  console.log(JSON.stringify({status:"OFFLINE_PASS",matchedRuns:8,negativeControls:controls.length,hostedInference:0,sourceHashes}));
 }
