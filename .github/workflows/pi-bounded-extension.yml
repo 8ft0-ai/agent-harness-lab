@@ -1,0 +1,51 @@
+name: Pi bounded extension qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pi-bounded-extension.yml'
+      - 'harnesses/pi/bounded-extension-probe.mjs'
+      - 'harnesses/pi/bounded-extension.md'
+      - 'harnesses/pi/npm/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install existing frozen dependency graph
+        run: |
+          set -euo pipefail
+          image=node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
+          docker pull "$image"
+          docker volume create pi-bounded-extension
+          docker run --rm --mount source=pi-bounded-extension,target=/opt/pi \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi/npm,target=/lock,readonly" \
+            "$image" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root CI=true bash -euc '
+              cd /opt/pi
+              test "$(node --version)" = v24.23.0
+              cp /lock/package*.json .
+              printf "%s  package.json\n%s  package-lock.json\n" d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff 086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f | sha256sum -c -
+              npm ci --ignore-scripts --engine-strict --no-audit --no-fund
+              printf "%s  package.json\n%s  package-lock.json\n" d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff 086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f | sha256sum -c -
+              node -p "require(\"./node_modules/@earendil-works/pi-coding-agent/package.json\").version" | grep -x 1.8.0
+            '
+      - name: Run isolated native verification extension and bounded recovery
+        run: |
+          set -euo pipefail
+          timeout --kill-after=10s 180s docker run --rm --name pi-bounded-extension-probe \
+            --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --pids-limit 128 --memory 1g --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            --mount source=pi-bounded-extension,target=/opt/pi,readonly \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi,target=/qualification,readonly" \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true node /qualification/bounded-extension-probe.mjs
+      - name: Cleanup
+        if: always()
+        run: |
+          docker rm -f pi-bounded-extension-probe 2>/dev/null || true
+          docker volume rm -f pi-bounded-extension
