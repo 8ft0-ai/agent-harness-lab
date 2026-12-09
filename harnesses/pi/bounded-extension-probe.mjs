@@ -30,6 +30,56 @@ const extensionSource='import { Type } from "typebox";\n'
   +'}\n';
 function rows(bytes){return bytes.toString('utf8').trimEnd().split('\n').map(JSON.parse);}
 function hasResult(bytes,id,text){return rows(bytes).some(r=>r.type==='message'&&r.message?.role==='toolResult'&&r.message.toolCallId===id&&JSON.stringify(r.message.content).includes(text));}
+// Validate the complete ledgers, not a filtered subset of matching usage.
+const expectedUsage={input:23,output:7,cacheRead:0,cacheWrite:0,totalTokens:30,
+  cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
+function requirePrefix(committed,observed,phase) {
+  assert.ok(committed.length>0 && observed.length>=committed.length &&
+    observed.subarray(0,committed.length).equals(committed),
+    phase+': committed history missing or altered');
+}
+function requireTerminated(committed,observed) {
+  requirePrefix(committed,observed,'termination');
+  assert.equal(observed.length,committed.length,'termination: unexpected history append');
+}
+function reconcile(requests,records,recover) {
+  const kinds=recover?['tool','held','tool','answer']:['tool','tool','answer'];
+  assert.equal(requests.length,kinds.length,'provider request count mismatch');
+  for(const [i,r] of requests.entries()){
+    assert.equal(r.index,i,'provider request index mismatch');
+    assert.equal(r.kind,kinds[i],'provider request kind mismatch');
+    if(r.kind==='held')assert.equal(r.usage,null,'unsettled request usage imputed');
+    else assert.deepEqual(r.usage,expectedUsage,'provider usage mismatch');
+  }
+  const settled=requests.filter(r=>r.kind!=='held');
+  const native=records.filter(r=>r.type==='message'&&r.message?.role==='assistant').map(r=>r.message);
+  assert.equal(native.length,settled.length,'native assistant record count mismatch');
+  const matches=native.map((m,i)=>{
+    const receipt=settled[i];
+    assert.equal(m.provider,'fixture','native provider mismatch');
+    assert.equal(m.model,'fixture-model','native model mismatch');
+    assert.equal(m.stopReason,receipt.kind==='tool'?'toolUse':'stop','native stop reason mismatch');
+    if(receipt.kind==='tool'){
+      const expectedId=i===0?wrongId:rightId;
+      const calls=m.content.filter(c=>c.type==='toolCall');
+      assert.equal(calls.length,1,'native tool call count mismatch');
+      assert.equal(calls[0].id,expectedId,'native tool call identity mismatch');
+      assert.equal(calls[0].name,'verify_total','native tool name mismatch');
+      assert.deepEqual(calls[0].arguments,{total:i===0?41:42},'native tool arguments mismatch');
+    }else assert.ok(JSON.stringify(m.content).includes(answer),'native answer mismatch');
+    assert.deepEqual(m.usage,receipt.usage,'native usage mismatch');
+    return {requestIndex:receipt.index,kind:receipt.kind,nativeUsage:m.usage};
+  });
+  return {matches,knownSyntheticInput:matches.reduce((n,m)=>n+m.nativeUsage.input,0),
+    knownSyntheticOutput:matches.reduce((n,m)=>n+m.nativeUsage.output,0),
+    knownSyntheticTotal:matches.reduce((n,m)=>n+m.nativeUsage.totalTokens,0),
+    unsettledRequests:requests.filter(r=>r.kind==='held').length};
+}
+function negative(name,reason,fn){
+  assert.throws(fn,e=>e?.code==='ERR_ASSERTION'&&e.message.includes(reason),
+    'negative control did not reject for intended reason: '+name);
+  return {name,status:'PASS',rejectedFor:reason};
+}
 async function arm(recover) {
   const start=performance.now();
   const root=await mkdtemp(join(tmpdir(),'pi-bounded-'));
@@ -75,7 +125,7 @@ async function arm(recover) {
         send({choices:[{index:0,delta:{role:'assistant',content:answer},finish_reason:null}]});
         send({choices:[{index:0,delta:{},finish_reason:'stop'}]});
       }
-      receipt.usage={input:23,output:7};
+      receipt.usage=structuredClone(expectedUsage);
       send({choices:[],usage:{prompt_tokens:23,completion_tokens:7,total_tokens:30}});
       res.end('data: [DONE]\n\n');
     }catch(e){
@@ -86,7 +136,7 @@ async function arm(recover) {
     }
   });
   await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok)});
-  async function run(label,message,existing,interrupt=false){
+  async function run(label,message,existing,interrupt=false,committed){
     const home=join(root,label),agent=join(home,'agent'),extension=join(home,'fixture.ts');
     await mkdir(agent,{recursive:true});
     await rm(join(cwd,'extension-marker'),{force:true});
@@ -124,6 +174,10 @@ async function arm(recover) {
     try{
       const before=await rpc('get_state');
       assert.equal(await readFile(join(cwd,'extension-marker'),'utf8'),'loaded');
+      if(committed){
+        assert.equal(resolve(before.sessionFile),resolve(existing));
+        requirePrefix(committed,await readFile(before.sessionFile),'restored before prompt');
+      }
       await rpc('prompt',{message});
       if(interrupt){
         const deadline=Date.now()+15000;
@@ -137,8 +191,10 @@ async function arm(recover) {
         const bytes=await readFile(before.sessionFile);
         assert.ok(hasResult(bytes,wrongId,'rejected'),'prior verification not durable');
         assert.ok(child.kill('SIGKILL'));assert.equal((await boundedExit()).signal,'SIGKILL');
+        const terminatedBytes=await readFile(before.sessionFile);
+        requireTerminated(bytes,terminatedBytes);
         held.destroy();
-        return {id:before.sessionId,file:before.sessionFile,bytes:await readFile(before.sessionFile)};
+        return {id:before.sessionId,file:before.sessionFile,bytes,terminatedBytes};
       }
       await wait(e=>e.type==='agent_end');
       const state=await rpc('get_state',{},'-final');
@@ -158,20 +214,62 @@ async function arm(recover) {
     let prior,completed;
     if(recover){
       prior=await run('interrupted',prompt,undefined,true);
-      completed=await run('recovered',resumePrompt,prior.file);
+      completed=await run('recovered',resumePrompt,prior.file,false,prior.bytes);
       assert.equal(completed.id,prior.id);assert.equal(resolve(completed.file),resolve(prior.file));
       assert.ok(completed.bytes.length>prior.bytes.length);
-      assert.ok(completed.bytes.subarray(0,prior.bytes.length).equals(prior.bytes));
+      requirePrefix(prior.bytes,completed.bytes,'restoration');
     }else completed=await run('normal',prompt);
     assert.ok(hasResult(completed.bytes,wrongId,'rejected'));
     assert.ok(hasResult(completed.bytes,rightId,'accepted'));
     assert.equal(requests.length,limit);assert.deepEqual(errors,[]);
-    const known=requests.filter(r=>r.usage);
-    assert.equal(known.length,3);
-    // Independently reconcile the settled synthetic usage against native records.
-    const native=rows(completed.bytes).filter(r=>r.type==='message'&&r.message?.role==='assistant'&&r.message.usage?.input===23&&r.message.usage?.output===7);
-    assert.equal(native.length,known.length);
-    return {status:'PASS',recover,sessionId:completed.id,requests,knownSyntheticInput:69,knownSyntheticOutput:21,unsettledRequests:requests.filter(r=>!r.usage).length,priorSha256:prior?sha(prior.bytes):null,finalSha256:sha(completed.bytes),elapsedMs:Math.round(performance.now()-start)};
+    const ledger=structuredClone(requests),records=rows(completed.bytes);
+    const accounting=reconcile(ledger,records,recover);
+    const controls=[];
+    const assistantIndex=records.findIndex(r=>r.type==='message'&&r.message?.role==='assistant');
+    const changeRecords=fn=>{const copy=structuredClone(records);fn(copy);return copy;};
+    controls.push(negative('missing assistant','native assistant record count mismatch',()=>
+      reconcile(ledger,changeRecords(r=>r.splice(assistantIndex,1)),recover)));
+    controls.push(negative('extra assistant','native assistant record count mismatch',()=>
+      reconcile(ledger,changeRecords(r=>r.push(structuredClone(r[assistantIndex]))),recover)));
+    controls.push(negative('missing usage','native usage mismatch',()=>
+      reconcile(ledger,changeRecords(r=>delete r[assistantIndex].message.usage),recover)));
+    controls.push(negative('altered usage','native usage mismatch',()=>
+      reconcile(ledger,changeRecords(r=>r[assistantIndex].message.usage.output++),recover)));
+    controls.push(negative('altered provider usage','provider usage mismatch',()=>{
+      const copy=structuredClone(ledger);copy[0].usage.input++;reconcile(copy,records,recover);
+    }));
+    if(prior){
+      const altered=Buffer.from(prior.bytes);altered[0]^=1;
+      const truncated=prior.bytes.subarray(0,prior.bytes.length-1);
+      controls.push(negative('missing history at termination','termination: committed history missing or altered',()=>
+        requireTerminated(prior.bytes,truncated)));
+      controls.push(negative('altered history at termination','termination: committed history missing or altered',()=>
+        requireTerminated(prior.bytes,altered)));
+      controls.push(negative('missing history at restoration','restoration: committed history missing or altered',()=>
+        requirePrefix(prior.bytes,truncated,'restoration')));
+      const alteredFinal=Buffer.from(completed.bytes);alteredFinal[0]^=1;
+      controls.push(negative('altered history at restoration','restoration: committed history missing or altered',()=>
+        requirePrefix(prior.bytes,alteredFinal,'restoration')));
+      controls.push(negative('imputed held usage','unsettled request usage imputed',()=>{
+        const copy=structuredClone(ledger);copy[1].usage=structuredClone(expectedUsage);reconcile(copy,records,recover);
+      }));
+    }
+    // Exercise the actual loopback request gate after the positive arm has ended.
+    // The intentional extra request is recorded separately, never counted as a positive-arm reply.
+    const extra=await fetch('http://127.0.0.1:'+server.address().port+'/v1/chat/completions',
+      {method:'POST',body:'{}',signal:AbortSignal.timeout(5000)});
+    assert.equal(extra.status,400);
+    assert.equal(await extra.text(),'fixture rejected request');
+    assert.equal(requests.length,limit+1);
+    assert.equal(errors.length,1);
+    assert.ok(errors[0].includes('unexpected extra request'),errors[0]);
+    assert.deepEqual(requests.at(-1),{index:limit,kind:'unsettled',usage:null});
+    controls.push({name:'unexpected extra HTTP request',status:'PASS',rejectedFor:'unexpected extra request',httpStatus:extra.status,receipt:requests.at(-1)});
+    return {status:'PASS',recover,sessionId:completed.id,requests:ledger,...accounting,controls,
+      committedBytes:prior?.bytes.length??null,priorSha256:prior?sha(prior.bytes):null,
+      terminatedSha256:prior?sha(prior.terminatedBytes):null,
+      restoredPrefixSha256:prior?sha(completed.bytes.subarray(0,prior.bytes.length)):null,
+      finalSha256:sha(completed.bytes),elapsedMs:Math.round(performance.now()-start)};
   }finally{
     active?.kill('SIGKILL');server.closeAllConnections();
     await new Promise(r=>server.close(r));await rm(root,{recursive:true,force:true});
