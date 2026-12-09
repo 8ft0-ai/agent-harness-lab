@@ -1,0 +1,280 @@
+{
+  "version": "pi-matched-pilot/v1",
+  "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "tasks": [
+    {
+      "id": "inventory",
+      "kind": "quantity",
+      "instruction": "For A,B,C,D in that order, compute final stock after applying all signed movements. Return {\"values\":[A,B,C,D]} with integer quantities.",
+      "data": {
+        "opening": {
+          "A": 18,
+          "B": 24,
+          "C": 11,
+          "D": 32
+        },
+        "movements": [
+          [
+            "A",
+            7
+          ],
+          [
+            "D",
+            -4
+          ],
+          [
+            "B",
+            -3
+          ],
+          [
+            "C",
+            6
+          ],
+          [
+            "A",
+            -5
+          ],
+          [
+            "D",
+            -3
+          ],
+          [
+            "C",
+            -2
+          ],
+          [
+            "B",
+            -2
+          ]
+        ]
+      },
+      "check": {
+        "length": 4,
+        "sum": 79
+      }
+    },
+    {
+      "id": "grouping",
+      "kind": "quantity",
+      "instruction": "Sum amount by group P,Q,R,S in that order, including only rows whose status is posted. Return {\"values\":[P,Q,R,S]} with integer totals.",
+      "data": {
+        "rows": [
+          [
+            "P",
+            9,
+            "posted"
+          ],
+          [
+            "Q",
+            8,
+            "posted"
+          ],
+          [
+            "S",
+            6,
+            "posted"
+          ],
+          [
+            "R",
+            11,
+            "posted"
+          ],
+          [
+            "P",
+            12,
+            "posted"
+          ],
+          [
+            "R",
+            8,
+            "posted"
+          ],
+          [
+            "Q",
+            6,
+            "posted"
+          ],
+          [
+            "S",
+            7,
+            "posted"
+          ],
+          [
+            "P",
+            90,
+            "void"
+          ],
+          [
+            "R",
+            30,
+            "void"
+          ],
+          [
+            "Q",
+            22,
+            "pending"
+          ],
+          [
+            "S",
+            12,
+            "pending"
+          ]
+        ]
+      },
+      "check": {
+        "length": 4,
+        "sum": 67
+      }
+    },
+    {
+      "id": "ordering",
+      "kind": "order",
+      "instruction": "Find a valid topological order of tasks. At each step choose the alphabetically earliest currently available task. Return {\"values\":[...]} with task names in order.",
+      "data": {
+        "nodes": [
+          "A",
+          "B",
+          "C",
+          "D",
+          "E",
+          "F"
+        ],
+        "edges": [
+          [
+            "C",
+            "A"
+          ],
+          [
+            "C",
+            "D"
+          ],
+          [
+            "B",
+            "D"
+          ],
+          [
+            "A",
+            "E"
+          ],
+          [
+            "D",
+            "F"
+          ],
+          [
+            "B",
+            "E"
+          ]
+        ]
+      },
+      "check": {
+        "length": 6
+      }
+    },
+    {
+      "id": "reconciliation",
+      "kind": "status",
+      "instruction": "For A,B,C,D in that order, select the status of the event with the greatest sequence number for each key. Ignore events with status INVALID. Input order is irrelevant. Return {\"values\":[A,B,C,D]} with status strings.",
+      "data": {
+        "events": [
+          [
+            "A",
+            4,
+            "READY"
+          ],
+          [
+            "B",
+            7,
+            "CLOSED"
+          ],
+          [
+            "D",
+            9,
+            "PENDING"
+          ],
+          [
+            "C",
+            2,
+            "READY"
+          ],
+          [
+            "A",
+            9,
+            "INVALID"
+          ],
+          [
+            "B",
+            3,
+            "READY"
+          ],
+          [
+            "D",
+            12,
+            "CLOSED"
+          ],
+          [
+            "A",
+            2,
+            "PENDING"
+          ],
+          [
+            "C",
+            8,
+            "PENDING"
+          ],
+          [
+            "C",
+            11,
+            "INVALID"
+          ]
+        ]
+      },
+      "check": {
+        "length": 4,
+        "allowed": [
+          "READY",
+          "CLOSED",
+          "PENDING"
+        ],
+        "counts": {
+          "READY": 1,
+          "CLOSED": 2,
+          "PENDING": 1
+        }
+      }
+    }
+  ],
+  "order": [
+    [
+      "inventory",
+      "A"
+    ],
+    [
+      "inventory",
+      "B"
+    ],
+    [
+      "grouping",
+      "B"
+    ],
+    [
+      "grouping",
+      "A"
+    ],
+    [
+      "ordering",
+      "A"
+    ],
+    [
+      "ordering",
+      "B"
+    ],
+    [
+      "reconciliation",
+      "B"
+    ],
+    [
+      "reconciliation",
+      "A"
+    ]
+  ]
+}
