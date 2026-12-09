@@ -2,12 +2,22 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
-import {mkdtemp, mkdir, writeFile, readFile, rm} from 'node:fs/promises';
+import {mkdtemp, mkdir, writeFile, readFile, rm, readdir, lstat, realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {join, resolve, basename, dirname} from 'node:path';
 import {createHash} from 'node:crypto';
 
-const root = await mkdtemp(join(tmpdir(), 'pi-fixture-'));
+const [mode='both', revision, runId, witness] = process.argv.slice(2);
+assert.ok(['both','seed','resume'].includes(mode));
+const cross = mode !== 'both';
+const transfer = '/transfer';
+if (cross) {
+  assert.match(revision,/^[a-f0-9]{40}$/);
+  assert.match(runId,/^[0-9]+$/);
+  assert.match(witness,/^[a-f0-9]{64}$/);
+}
+const root = cross ? '/tmp/pi-cross-runner' : await mkdtemp(join(tmpdir(), 'pi-fixture-'));
+if (cross) await mkdir(root);
 const cli = '/opt/pi/node_modules/.bin/pi';
 const cwd = join(root, 'workspace');
 const session = join(root, 'sessions');
@@ -34,8 +44,8 @@ const server = createServer(async (req,res) => {
     assert.equal(data.stream,true);
     assert.ok(!data.tools || data.tools.length===0);
     const msgs = data.messages.filter(m=>m.role==='user'||m.role==='assistant');
-    const index = requests.length;
-    assert.ok(index<2,'unexpected extra request');
+    const index = requests.length + (mode === 'resume' ? 1 : 0);
+    assert.ok(requests.length < (cross ? 1 : 2) && index < 2,'unexpected extra request');
     assert.deepEqual(msgs.map(m=>m.role),index===0?['user']:['user','assistant','user']);
     const txt = m=> typeof m.content==='string'?m.content:JSON.stringify(m.content);
     assert.ok(txt(msgs[0]).includes(seed));
@@ -116,18 +126,78 @@ async function run(label,prompt,existing) {
     await exit; active=undefined; lines.close();
   }
 }
+const lockSha = '086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f';
+async function regularBytes(path, max) {
+  const st = await lstat(path);
+  assert.ok(st.isFile() && !st.isSymbolicLink() && st.size > 0 && st.size <= max);
+  return readFile(path);
+}
+function nativeHeader(bytes,id) {
+  const header = JSON.parse(bytes.toString('utf8').split('\n')[0]);
+  assert.equal(header.type,'session');
+  assert.equal(header.id,id);
+  assert.equal(header.cwd,cwd);
+  assert.ok(Number.isInteger(header.version) && header.version > 0);
+  return header.version;
+}
+function validateManifest(m, bytes) {
+  assert.deepEqual(Object.keys(m).sort(), ['schema','harness','version','lockSha','revision','runId','witness','id','name','nativeVersion','cwd','size','sha256'].sort());
+  assert.equal(m.schema,1); assert.equal(m.harness,'pi'); assert.equal(m.version,'1.8.0');
+  assert.equal(m.lockSha,lockSha); assert.equal(m.revision,revision); assert.equal(m.runId,runId);
+  assert.match(m.witness,/^[a-f0-9]{64}$/); assert.notEqual(m.witness,witness);
+  assert.match(m.id,/^[a-zA-Z0-9_-]{1,128}$/);
+  assert.match(m.name,/^[a-zA-Z0-9_.-]{1,200}\.jsonl$/);
+  assert.equal(basename(m.name),m.name); assert.equal(m.cwd,cwd);
+  assert.equal(m.size,bytes.length); assert.equal(m.sha256,digest(bytes));
+  assert.equal(m.nativeVersion,nativeHeader(bytes,m.id));
+}
 try {
-  const first=await run('seed',seed);
-  const original=await readFile(first.file);
-  const second=await run('resume',recall,first.file);
-  const resumed=await readFile(second.file);
-  assert.equal(first.id,second.id);
-  assert.equal(resolve(first.file),resolve(second.file));
-  assert.ok(resumed.length>original.length);
-  assert.ok(resumed.subarray(0,original.length).equals(original));
-  assert.equal(requests.length,2);
-  assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({status:'PASS',scope:'two processes; same container; mock only',seed: {count:first.count,usage:first.usage,sha256:digest(original)},resume:{count:second.count,usage:second.usage,sha256:digest(resumed)},requests,extension:'PASS'}));
+  if (mode === 'seed') {
+    assert.deepEqual(await readdir(transfer),[]);
+    const first=await run('seed',seed);
+    assert.equal(dirname(await realpath(first.file)),session);
+    const name=basename(first.file);
+    assert.match(name,/^[a-zA-Z0-9_.-]{1,200}\.jsonl$/);
+    const bytes=await regularBytes(first.file,1024*1024);
+    const m={schema:1,harness:'pi',version:'1.8.0',lockSha,revision,runId,witness,id:first.id,name,nativeVersion:nativeHeader(bytes,first.id),cwd,size:bytes.length,sha256:digest(bytes)};
+    assert.equal(requests.length,1); assert.deepEqual(errors,[]);
+    await writeFile(join(transfer,'session.jsonl'),bytes,{flag:'wx'});
+    await writeFile(join(transfer,'manifest.json'),JSON.stringify(m)+'\n',{flag:'wx'});
+    console.log(JSON.stringify({status:'PASS',scope:'seed',manifest:m,usage:first.usage,requests,extension:'PASS'}));
+  } else if (mode === 'resume') {
+    assert.deepEqual((await readdir(transfer)).sort(),['manifest.json','session.jsonl']);
+    const m=JSON.parse(await regularBytes(join(transfer,'manifest.json'),8192));
+    const original=await regularBytes(join(transfer,'session.jsonl'),1024*1024);
+    validateManifest(m,original);
+    // Negative controls run before spawning Pi or writing its session.
+    assert.throws(()=>validateManifest({...m,revision:'0'.repeat(40)},original));
+    assert.throws(()=>validateManifest({...m,witness},original));
+    assert.throws(()=>validateManifest({...m,name:'../escape.jsonl'},original));
+    assert.throws(()=>validateManifest(m,Buffer.concat([original,Buffer.from('x')])));
+    assert.throws(()=>validateManifest({...m,id:'incorrect'},original));
+    assert.equal(requests.length,0);
+    const path=join(session,m.name);
+    await writeFile(path,original,{flag:'wx'});
+    const second=await run('resume',recall,path);
+    const resumed=await regularBytes(second.file,1024*1024);
+    assert.equal(second.id,m.id); assert.equal(resolve(second.file),resolve(path));
+    assert.ok(resumed.length>original.length);
+    assert.ok(resumed.subarray(0,original.length).equals(original));
+    assert.equal(requests.length,1); assert.deepEqual(errors,[]);
+    console.log(JSON.stringify({status:'PASS',scope:'distinct-runner same-workflow restore',revision,runId,sourceWitness:m.witness,witness,id:second.id,seedSha256:m.sha256,resumeSha256:digest(resumed),seedBytes:original.length,resumeBytes:resumed.length,usage:second.usage,requests,extension:'PASS',negativeControls:5}));
+  } else {
+    const first=await run('seed',seed);
+    const original=await readFile(first.file);
+    const second=await run('resume',recall,first.file);
+    const resumed=await readFile(second.file);
+    assert.equal(first.id,second.id);
+    assert.equal(resolve(first.file),resolve(second.file));
+    assert.ok(resumed.length>original.length);
+    assert.ok(resumed.subarray(0,original.length).equals(original));
+    assert.equal(requests.length,2);
+    assert.deepEqual(errors,[]);
+    console.log(JSON.stringify({status:'PASS',scope:'two processes; same container; mock only',seed: {count:first.count,usage:first.usage,sha256:digest(original)},resume:{count:second.count,usage:second.usage,sha256:digest(resumed)},requests,extension:'PASS'}));
+  }
 } finally {
   active?.kill('SIGKILL');
   server.closeAllConnections();
