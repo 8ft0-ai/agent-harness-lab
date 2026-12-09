@@ -31,8 +31,15 @@ const extensionSource='import { Type } from "typebox";\n'
 function rows(bytes){return bytes.toString('utf8').trimEnd().split('\n').map(JSON.parse);}
 function hasResult(bytes,id,text){return rows(bytes).some(r=>r.type==='message'&&r.message?.role==='toolResult'&&r.message.toolCallId===id&&JSON.stringify(r.message.content).includes(text));}
 // Validate the complete ledgers, not a filtered subset of matching usage.
-const expectedUsage={input:23,output:7,cacheRead:0,cacheWrite:0,totalTokens:30,
-  cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
+const expectedUsage={prompt_tokens:23,completion_tokens:7,total_tokens:30};
+// Only the raw token fields are provider-reported. The pinned adapter's
+// remaining native accounting fields reflect this fixture's zero-cost,
+// no-cache, no-reasoning configuration, not provider billing.
+function nativeUsage(raw){
+  return {input:raw.prompt_tokens,output:raw.completion_tokens,
+    cacheRead:0,cacheWrite:0,reasoning:0,totalTokens:raw.total_tokens,
+    cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0,totalFromProvider:false}};
+}
 function requirePrefix(committed,observed,phase) {
   assert.ok(committed.length>0 && observed.length>=committed.length &&
     observed.subarray(0,committed.length).equals(committed),
@@ -67,7 +74,7 @@ function reconcile(requests,records,recover) {
       assert.equal(calls[0].name,'verify_total','native tool name mismatch');
       assert.deepEqual(calls[0].arguments,{total:i===0?41:42},'native tool arguments mismatch');
     }else assert.ok(JSON.stringify(m.content).includes(answer),'native answer mismatch');
-    assert.deepEqual(m.usage,receipt.usage,'native usage mismatch');
+    assert.deepEqual(m.usage,nativeUsage(receipt.usage),'native usage mismatch');
     return {requestIndex:receipt.index,kind:receipt.kind,nativeUsage:m.usage};
   });
   return {matches,knownSyntheticInput:matches.reduce((n,m)=>n+m.nativeUsage.input,0),
@@ -126,7 +133,7 @@ async function arm(recover) {
         send({choices:[{index:0,delta:{},finish_reason:'stop'}]});
       }
       receipt.usage=structuredClone(expectedUsage);
-      send({choices:[],usage:{prompt_tokens:23,completion_tokens:7,total_tokens:30}});
+      send({choices:[],usage:receipt.usage});
       res.end('data: [DONE]\n\n');
     }catch(e){
       errors.push(String(e));
@@ -231,12 +238,18 @@ async function arm(recover) {
       reconcile(ledger,changeRecords(r=>r.splice(assistantIndex,1)),recover)));
     controls.push(negative('extra assistant','native assistant record count mismatch',()=>
       reconcile(ledger,changeRecords(r=>r.push(structuredClone(r[assistantIndex]))),recover)));
+    controls.push(negative('extra mismatched assistant','native assistant record count mismatch',()=>
+      reconcile(ledger,changeRecords(r=>{
+        const extra=structuredClone(r[assistantIndex]);extra.message.usage.input=0;r.push(extra);
+      }),recover)));
     controls.push(negative('missing usage','native usage mismatch',()=>
       reconcile(ledger,changeRecords(r=>delete r[assistantIndex].message.usage),recover)));
     controls.push(negative('altered usage','native usage mismatch',()=>
       reconcile(ledger,changeRecords(r=>r[assistantIndex].message.usage.output++),recover)));
+    controls.push(negative('unexpected usage field','native usage mismatch',()=>
+      reconcile(ledger,changeRecords(r=>r[assistantIndex].message.usage.unexpected=0),recover)));
     controls.push(negative('altered provider usage','provider usage mismatch',()=>{
-      const copy=structuredClone(ledger);copy[0].usage.input++;reconcile(copy,records,recover);
+      const copy=structuredClone(ledger);copy[0].usage.prompt_tokens++;reconcile(copy,records,recover);
     }));
     if(prior){
       const altered=Buffer.from(prior.bytes);altered[0]^=1;
