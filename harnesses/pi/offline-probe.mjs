@@ -8,8 +8,8 @@ import {join, resolve, basename, dirname} from 'node:path';
 import {createHash} from 'node:crypto';
 
 const [mode='both', revision, runId, witness, currentRun=runId] = process.argv.slice(2);
-assert.ok(['both','seed','resume'].includes(mode));
-const cross = mode !== 'both';
+assert.ok(['both','seed','resume','interrupt'].includes(mode));
+const cross = mode === 'seed' || mode === 'resume';
 const transfer = '/transfer';
 if (cross) {
   assert.match(revision,/^[a-f0-9]{40}$/);
@@ -25,6 +25,9 @@ const session = join(root, 'sessions');
 const token = 'synthetic-answer-7291';
 const seed = 'Remember the synthetic fixture identifier.';
 const recall = 'Repeat the earlier identifier.';
+const interrupted = 'Synthetic interrupted turn; do not complete.';
+let interruptedUserDurable = false;
+let heldResponse;
 const requests = [];
 const errors = [];
 const digest = b => createHash('sha256').update(b).digest('hex');
@@ -46,16 +49,27 @@ const server = createServer(async (req,res) => {
     assert.ok(!data.tools || data.tools.length===0);
     const msgs = data.messages.filter(m=>m.role==='user'||m.role==='assistant');
     const index = requests.length + (mode === 'resume' ? 1 : 0);
-    assert.ok(requests.length < (cross ? 1 : 2) && index < 2,'unexpected extra request');
-    assert.deepEqual(msgs.map(m=>m.role),index===0?['user']:['user','assistant','user']);
+    assert.ok(requests.length < (cross ? 1 : mode === 'interrupt' ? 3 : 2),'unexpected extra request');
+    const roles = msgs.map(m=>m.role);
+    if (mode === 'interrupt' && index === 2) {
+      assert.equal(roles[0],'user'); assert.equal(roles[1],'assistant');
+      assert.ok(roles.slice(2).every(r=>r==='user'));
+      assert.ok(roles.length===3 || roles.length===4);
+    } else assert.deepEqual(roles,index===0?['user']:['user','assistant','user']);
     const txt = m=> typeof m.content==='string'?m.content:JSON.stringify(m.content);
     assert.ok(txt(msgs[0]).includes(seed));
-    if(index===1) {
+    if(index>0) {
       assert.ok(txt(msgs[1]).includes(token));
-      assert.ok(txt(msgs[2]).includes(recall));
-      assert.ok(!txt(msgs[2]).includes(token));
+      const tail=msgs.slice(2).map(txt).join('\n');
+      assert.ok(!tail.includes(token));
+      if(mode==='interrupt' && index===1) assert.ok(tail.includes(interrupted));
+      else {
+        assert.ok(tail.includes(recall));
+        if(mode==='interrupt') assert.equal(tail.includes(interrupted),interruptedUserDurable);
+      }
     }
     requests.push({roles:msgs.map(m=>m.role),model:data.model});
+    if (mode==='interrupt' && index===1) { heldResponse=res; return; }
     res.writeHead(200,{'Content-Type':'text/event-stream'});
     const base={id:'fixture-'+index,object:'chat.completion.chunk',created:1,model:'fixture-model'};
     const send = x=>res.write('data: '+JSON.stringify({...base,...x})+'\n\n');
@@ -70,7 +84,7 @@ const server = createServer(async (req,res) => {
 await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok)});
 const extension=join(root,'fixture.ts');
 await writeFile(extension, 'import { writeFileSync } from "node:fs";\nexport default function(pi) { pi.on("session_start", (_event,ctx) => { writeFileSync(ctx.cwd + "/extension-marker", "loaded"); }); }\n');
-async function run(label,prompt,existing) {
+async function run(label,prompt,existing,killDuringRequest=false) {
   const home=join(root,label);
   const agent=join(home,'agent');
   await mkdir(agent,{recursive:true});
@@ -107,6 +121,22 @@ async function run(label,prompt,existing) {
   try {
     const before=await rpc('get_state');
     await rpc('prompt',{message:prompt});
+    if (killDuringRequest) {
+      const until=Date.now()+10000;
+      while (!heldResponse && Date.now()<until) {
+        if (fault) throw fault;
+        if(child.exitCode!==null||child.signalCode!==null) throw Error('Pi exited before interruption');
+        await new Promise(r=>setTimeout(r,20));
+      }
+      assert.ok(heldResponse,'provider request never reached held state');
+      assert.ok(!events.some(e=>e.type==='agent_end'),'turn unexpectedly completed');
+      assert.equal(requests.length,2);
+      assert.ok(child.kill('SIGKILL'));
+      const result=await Promise.race([exit,new Promise((_,fail)=>{const t=setTimeout(()=>fail(Error('kill exit timeout')),5000);t.unref()})]);
+      assert.equal(result.signal,'SIGKILL');
+      heldResponse.destroy();
+      return {id:before.sessionId,file:before.sessionFile};
+    }
     await wait(e=>e.type==='agent_end');
     const state=await rpc('get_state');
     const history=await rpc('get_messages');
@@ -186,6 +216,26 @@ try {
     assert.ok(resumed.subarray(0,original.length).equals(original));
     assert.equal(requests.length,1); assert.deepEqual(errors,[]);
     console.log(JSON.stringify({status:'PASS',scope:currentRun===runId?'distinct-runner same-workflow restore':'distinct-runner cross-workflow-run restore',revision,runId,currentRun,sourceWitness:m.witness,witness,id:second.id,seedSha256:m.sha256,resumeSha256:digest(resumed),seedBytes:original.length,resumeBytes:resumed.length,usage:second.usage,requests,extension:'PASS',negativeControls:5}));
+  } else if (mode === 'interrupt') {
+    const first=await run('seed',seed);
+    const original=await regularBytes(first.file,1024*1024);
+    const stopped=await run('interrupted',interrupted,first.file,true);
+    assert.equal(stopped.id,first.id);
+    assert.equal(resolve(stopped.file),resolve(first.file));
+    const after=await regularBytes(first.file,1024*1024);
+    assert.ok(after.subarray(0,original.length).equals(original));
+    const rows=after.toString('utf8').trimEnd().split('\n').map(JSON.parse);
+    interruptedUserDurable=rows.some(row=>row.type==='message'&&row.message?.role==='user'&&JSON.stringify(row.message.content).includes(interrupted));
+    const addedRows=after.subarray(original.length).toString('utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+    assert.ok(!addedRows.some(row=>row.type==='message'&&row.message?.role==='assistant'&&row.message.stopReason==='stop'),'unexpected completed assistant turn');
+    const recovered=await run('recovery',recall,first.file);
+    const resumed=await regularBytes(recovered.file,1024*1024);
+    assert.equal(recovered.id,first.id);
+    assert.equal(resolve(recovered.file),resolve(first.file));
+    assert.ok(resumed.length>after.length);
+    assert.ok(resumed.subarray(0,after.length).equals(after));
+    assert.equal(requests.length,3); assert.deepEqual(errors,[]);
+    console.log(JSON.stringify({status:'PASS',scope:'native SIGKILL during held mock request; explicit recovery',id:first.id,seedBytes:original.length,interruptedBytes:after.length,resumedBytes:resumed.length,seedSha256:digest(original),interruptedSha256:digest(after),resumedSha256:digest(resumed),interruptedUserDurable,completedInterruptedTurn:false,requests,usage:recovered.usage,extension:'PASS'}));
   } else {
     const first=await run('seed',seed);
     const original=await readFile(first.file);
