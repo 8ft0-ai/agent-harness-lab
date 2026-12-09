@@ -7,13 +7,14 @@ import {tmpdir} from 'node:os';
 import {join, resolve, basename, dirname} from 'node:path';
 import {createHash} from 'node:crypto';
 
-const [mode='both', revision, runId, witness] = process.argv.slice(2);
+const [mode='both', revision, runId, witness, currentRun=runId] = process.argv.slice(2);
 assert.ok(['both','seed','resume'].includes(mode));
 const cross = mode !== 'both';
 const transfer = '/transfer';
 if (cross) {
   assert.match(revision,/^[a-f0-9]{40}$/);
   assert.match(runId,/^[0-9]+$/);
+  assert.match(currentRun,/^[0-9]+$/);
   assert.match(witness,/^[a-f0-9]{64}$/);
 }
 const root = cross ? '/tmp/pi-cross-runner' : await mkdtemp(join(tmpdir(), 'pi-fixture-'));
@@ -184,7 +185,7 @@ try {
     assert.ok(resumed.length>original.length);
     assert.ok(resumed.subarray(0,original.length).equals(original));
     assert.equal(requests.length,1); assert.deepEqual(errors,[]);
-    console.log(JSON.stringify({status:'PASS',scope:'distinct-runner same-workflow restore',revision,runId,sourceWitness:m.witness,witness,id:second.id,seedSha256:m.sha256,resumeSha256:digest(resumed),seedBytes:original.length,resumeBytes:resumed.length,usage:second.usage,requests,extension:'PASS',negativeControls:5}));
+    console.log(JSON.stringify({status:'PASS',scope:currentRun===runId?'distinct-runner same-workflow restore':'distinct-runner cross-workflow-run restore',revision,runId,currentRun,sourceWitness:m.witness,witness,id:second.id,seedSha256:m.sha256,resumeSha256:digest(resumed),seedBytes:original.length,resumeBytes:resumed.length,usage:second.usage,requests,extension:'PASS',negativeControls:5}));
   } else {
     const first=await run('seed',seed);
     const original=await readFile(first.file);
