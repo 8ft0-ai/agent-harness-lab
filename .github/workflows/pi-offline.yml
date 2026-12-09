@@ -1,0 +1,252 @@
+name: Pi offline qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pi-offline.yml'
+      - 'harnesses/pi/**'
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Successful manual seed run at this exact commit; empty runs normal qualification
+        required: false
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    if: ${{ !inputs.source_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install frozen Pi dependency graph
+        run: |
+          set -euo pipefail
+          image=node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
+          docker pull "$image"
+          docker volume create pi-qualification
+          mkdir -m 0777 "$RUNNER_TEMP/pi-evidence"
+          docker run --rm --mount source=pi-qualification,target=/opt/pi \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi/npm,target=/lock,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/pi-evidence,target=/evidence" \
+            "$image" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root CI=true bash -euc '
+              cd /opt/pi
+              test "$(node --version)" = v24.23.0
+              cp /lock/package*.json .
+              printf "%s  package.json\n%s  package-lock.json\n" d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff 086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f | sha256sum -c -
+              npm ci --ignore-scripts --engine-strict --no-audit --no-fund
+              printf "%s  package.json\n%s  package-lock.json\n" d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff 086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f | sha256sum -c -
+              node -p "require(\"./node_modules/@earendil-works/pi-coding-agent/package.json\").version" | grep -x 1.8.0
+              cp package.json package-lock.json /evidence/
+              node --version > /evidence/node-version.txt
+              cd /evidence; sha256sum package.json package-lock.json > SHA256SUMS
+            '
+      - name: Exercise actual Pi without network or credentials
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            --mount source=pi-qualification,target=/opt/pi,readonly \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi,target=/qualification,readonly" \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true node /qualification/offline-probe.mjs \
+            | tee "$RUNNER_TEMP/pi-evidence/probe.jsonl"
+      - name: Characterise native interruption and recovery
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            --mount source=pi-qualification,target=/opt/pi,readonly \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi,target=/qualification,readonly" \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true node /qualification/offline-probe.mjs interrupt \
+            | tee "$RUNNER_TEMP/pi-evidence/interruption.jsonl"
+      - name: Characterise synthetic external-effect reconciliation
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            --mount source=pi-qualification,target=/opt/pi,readonly \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi,target=/qualification,readonly" \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true node /qualification/effect-probe.mjs \
+            | tee "$RUNNER_TEMP/pi-evidence/effects.jsonl"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: pi-offline-evidence
+          path: ${{ runner.temp }}/pi-evidence/
+          retention-days: 3
+          if-no-files-found: error
+      - name: Cleanup
+        if: always()
+        run: docker volume rm -f pi-qualification
+  seed:
+    needs: probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install frozen Pi dependency graph
+        run: |
+          set -euo pipefail
+          image=node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
+          docker pull "$image"
+          docker volume create pi-qualification
+          mkdir -m 0777 "$RUNNER_TEMP/pi-evidence"
+          docker run --rm --mount source=pi-qualification,target=/opt/pi \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi/npm,target=/lock,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/pi-evidence,target=/evidence" \
+            "$image" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root CI=true bash -euc '
+              cd /opt/pi
+              test "$(node --version)" = v24.23.0
+              cp /lock/package*.json .
+              printf "%s  package.json\n%s  package-lock.json\n" d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff 086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f | sha256sum -c -
+              npm ci --ignore-scripts --engine-strict --no-audit --no-fund
+              printf "%s  package.json\n%s  package-lock.json\n" d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff 086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f | sha256sum -c -
+              node -p "require(\"./node_modules/@earendil-works/pi-coding-agent/package.json\").version" | grep -x 1.8.0
+              cp package.json package-lock.json /evidence/
+              node --version > /evidence/node-version.txt
+              cd /evidence; sha256sum package.json package-lock.json > SHA256SUMS
+            '
+      - name: Seed synthetic native checkpoint
+        run: |
+          set -euo pipefail
+          witness=$(sha256sum /proc/sys/kernel/random/boot_id | cut -d' ' -f1)
+          mkdir -m 0777 "$RUNNER_TEMP/pi-checkpoint"
+          docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            --mount source=pi-qualification,target=/opt/pi,readonly \
+            --mount "type=bind,source=$RUNNER_TEMP/pi-checkpoint,target=/transfer" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi,target=/qualification,readonly" \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true node /qualification/offline-probe.mjs seed "$GITHUB_SHA" "$GITHUB_RUN_ID" "$witness" \
+            | tee "$RUNNER_TEMP/pi-evidence/probe.jsonl"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pi-native-checkpoint
+          path: ${{ runner.temp }}/pi-checkpoint/
+          retention-days: 3
+          if-no-files-found: error
+      - name: Cleanup
+        if: always()
+        run: docker volume rm -f pi-qualification
+  resume:
+    needs: seed
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install frozen Pi dependency graph
+        run: |
+          set -euo pipefail
+          image=node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
+          docker pull "$image"
+          docker volume create pi-qualification
+          mkdir -m 0777 "$RUNNER_TEMP/pi-evidence"
+          docker run --rm --mount source=pi-qualification,target=/opt/pi \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi/npm,target=/lock,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/pi-evidence,target=/evidence" \
+            "$image" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root CI=true bash -euc '
+              cd /opt/pi
+              test "$(node --version)" = v24.23.0
+              cp /lock/package*.json .
+              printf "%s  package.json\n%s  package-lock.json\n" d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff 086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f | sha256sum -c -
+              npm ci --ignore-scripts --engine-strict --no-audit --no-fund
+              printf "%s  package.json\n%s  package-lock.json\n" d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff 086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f | sha256sum -c -
+              node -p "require(\"./node_modules/@earendil-works/pi-coding-agent/package.json\").version" | grep -x 1.8.0
+              cp package.json package-lock.json /evidence/
+              node --version > /evidence/node-version.txt
+              cd /evidence; sha256sum package.json package-lock.json > SHA256SUMS
+            '
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: pi-native-checkpoint
+          path: ${{ runner.temp }}/pi-checkpoint
+      - name: Restore native checkpoint on separate runner
+        run: |
+          set -euo pipefail
+          witness=$(sha256sum /proc/sys/kernel/random/boot_id | cut -d' ' -f1)
+          docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            --mount source=pi-qualification,target=/opt/pi,readonly \
+            --mount "type=bind,source=$RUNNER_TEMP/pi-checkpoint,target=/transfer,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi,target=/qualification,readonly" \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true node /qualification/offline-probe.mjs resume "$GITHUB_SHA" "$GITHUB_RUN_ID" "$witness" \
+            | tee "$RUNNER_TEMP/pi-evidence/probe.jsonl"
+      - name: Cleanup
+        if: always()
+        run: docker volume rm -f pi-qualification
+  cross_run:
+    # Manual restore requires a successful seed at the exact integrated commit.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.source_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install frozen Pi dependency graph
+        run: |
+          set -euo pipefail
+          image=node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
+          docker pull "$image"
+          docker volume create pi-qualification
+          mkdir -m 0777 "$RUNNER_TEMP/pi-evidence"
+          docker run --rm --mount source=pi-qualification,target=/opt/pi \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi/npm,target=/lock,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/pi-evidence,target=/evidence" \
+            "$image" env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root CI=true bash -euc '
+              cd /opt/pi
+              test "$(node --version)" = v24.23.0
+              cp /lock/package*.json .
+              printf "%s  package.json\n%s  package-lock.json\n" d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff 086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f | sha256sum -c -
+              npm ci --ignore-scripts --engine-strict --no-audit --no-fund
+              printf "%s  package.json\n%s  package-lock.json\n" d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff 086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f | sha256sum -c -
+              node -p "require(\"./node_modules/@earendil-works/pi-coding-agent/package.json\").version" | grep -x 1.8.0
+              cp package.json package-lock.json /evidence/
+              node --version > /evidence/node-version.txt
+              cd /evidence; sha256sum package.json package-lock.json > SHA256SUMS
+            '
+      - name: Validate distinct source run and checkpoint identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ && "$SOURCE_RUN" != "$GITHUB_RUN_ID" ]]
+          expected_head="$GITHUB_SHA"
+          expected_revision="$GITHUB_SHA"
+          expected_event=workflow_dispatch
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e --arg sha "$expected_head" --arg repo "$GITHUB_REPOSITORY" --arg event "$expected_event" '.head_sha == $sha and .conclusion == "success" and .head_repository.full_name == $repo and .path == ".github/workflows/pi-offline.yml" and .event == $event'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/artifacts" | jq -e '[.artifacts[] | select(.name == "pi-native-checkpoint" and .expired == false)] | length == 1'
+          printf '%s\n' "SOURCE_RUN=$SOURCE_RUN" "SOURCE_REVISION=$expected_revision" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: pi-native-checkpoint
+          path: ${{ runner.temp }}/pi-checkpoint
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.source_run }}
+      - name: Restore native checkpoint from a distinct workflow run
+        run: |
+          set -euo pipefail
+          witness=$(sha256sum /proc/sys/kernel/random/boot_id | cut -d' ' -f1)
+          docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            --mount source=pi-qualification,target=/opt/pi,readonly \
+            --mount "type=bind,source=$RUNNER_TEMP/pi-checkpoint,target=/transfer,readonly" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi,target=/qualification,readonly" \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true node /qualification/offline-probe.mjs resume "$SOURCE_REVISION" "$SOURCE_RUN" "$witness" "$GITHUB_RUN_ID" \
+            | tee "$RUNNER_TEMP/pi-evidence/probe.jsonl"
+      - name: Cleanup
+        if: always()
+        run: docker volume rm -f pi-qualification
