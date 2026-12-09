@@ -64,6 +64,16 @@ jobs:
             node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
             env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true node /qualification/offline-probe.mjs interrupt \
             | tee "$RUNNER_TEMP/pi-evidence/interruption.jsonl"
+      - name: Characterise synthetic external-effect reconciliation
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --user node --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            --mount source=pi-qualification,target=/opt/pi,readonly \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi,target=/qualification,readonly" \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            env -i PATH=/usr/local/bin:/usr/bin:/bin CI=true node /qualification/effect-probe.mjs \
+            | tee "$RUNNER_TEMP/pi-evidence/effects.jsonl"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
