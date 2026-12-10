@@ -59,13 +59,14 @@ function fixture(task,arm,control){
    const model=control==="identity"?"synthetic-wrong-model":MODEL;
    const call=(id,name,args)=>({index:0,id,type:"function",function:{name,arguments:JSON.stringify(args)}});
    let delta,finish;
-   if(n===1){delta={role:"assistant",tool_calls:[call("read_1","read",{path:control==="path"?"../agent/models.json":"task.json"})]};finish="tool_calls";}
+   if(control==="length"||control==="length-missing-usage"){delta={role:"assistant",content:jsonValues(expected[task.id])};finish="length";}
+   else if(n===1){delta={role:"assistant",tool_calls:[call("read_1","read",{path:control==="path"?"../agent/models.json":"task.json"})]};finish="tool_calls";}
    else if(arm==="B"&&(n===2||n===3)){delta={role:"assistant",tool_calls:[call("verify_"+n,"verify_candidate",{candidate:jsonValues(n===2?wrong(task):expected[task.id])})]};finish="tool_calls";}
    else{delta={role:"assistant",content:jsonValues(expected[task.id])};finish="stop";}
    res.writeHead(200,{"Content-Type":"text/event-stream"});
    const send=x=>res.write("data: "+JSON.stringify({id:"fixture-"+n,object:"chat.completion.chunk",created:1,model,...x})+"\n\n");
    send({choices:[{index:0,delta,finish_reason:null}]});send({choices:[{index:0,delta:{},finish_reason:finish}]});
-   if(control!=="missing-usage")send({choices:[],usage:{prompt_tokens:23,completion_tokens:7,total_tokens:30}});
+   if(!["missing-usage","length-missing-usage"].includes(control)){const output=control==="length"?p.max_tokens:7;send({choices:[],usage:{prompt_tokens:23,completion_tokens:output,total_tokens:23+output}});}
    res.end("data: [DONE]\n\n");
   }catch(e){issues.push(String(e));if(!res.headersSent)res.writeHead(400);res.end("fixture assertion failed");}
  });
@@ -154,7 +155,9 @@ async function run(root,task,arm,{live=false,budget,control=""}){
    if(active&&!active.settled){
     const u=active.usage;
     const ok=!failed&&active.http===200&&active.reportedModel===MODEL&&active.responseId&&u&&m.model===MODEL&&m.provider==="nvidia"&&m.usage?.input===u.input&&m.usage?.output===u.output&&m.usage?.totalTokens===u.total&&!["error","aborted"].includes(m.stopReason);
-    if(ok){active.settled=true;inputTokens+=u.input;outputTokens+=u.output;record({event:"settled",index:active.index,stopReason:m.stopReason});}
+    if(ok){active.settled=true;inputTokens+=u.input;outputTokens+=u.output;record({event:"settled",index:active.index,stopReason:m.stopReason});
+     if(m.stopReason==="length"){budgetLimited=true;failed=true;}
+    }
     else{failed=true;record({event:"unsettled",index:active.index,stopReason:m.stopReason});}
    }else if(["error","aborted"].includes(m.stopReason))failed=true;
    finalText=m.content?.filter(c=>c.type==="text").map(c=>c.text).join("")??null;
@@ -189,9 +192,9 @@ if(mode==="--live"){
  assert.deepEqual(approval.sourceHashes,sourceHashes);assert.deepEqual(approval.budget,PROPOSED);
  assert.ok(process.env.NVIDIA_API_KEY,"host-local key required");
  live=true;budget=PROPOSED;
-}else assert.equal(mode,"--offline");
+}else assert.ok(["--offline","--offline-regression"].includes(mode),"unsupported mode");
 mkdirSync(root,{mode:0o700});writeJSON(join(root,"manifest.json"),{cohort:cohort.version,mode:live?"live":"fixture",sourceHashes,model:MODEL,budget,order:cohort.order});
-for(const [id,arm] of cohort.order){
+if(mode!=="--offline-regression")for(const [id,arm] of cohort.order){
  const task=cohort.tasks.find(t=>t.id===id);const result=await run(root,task,arm,{live,budget});
  if(!live){assert.equal(result.status,"complete");assert.equal(result.requests,arm==="A"?2:4);assert.equal(result.toolCalls,arm==="A"?1:3);assert.equal(result.inputTokens,23*result.requests);assert.equal(result.outputTokens,7*result.requests);if(arm==="B"){assert.equal(result.verification.length,2);assert.ok(result.verification[0].feedback.startsWith("REJECT"));assert.ok(result.verification[1].feedback.startsWith("PASS"));}}
  // A live operational failure stops the remaining cohort; never retry or replace a cell.
@@ -203,6 +206,11 @@ if(!live){
   ["quota","A",FIXTURE,1],["cap","B",{...FIXTURE,requests:2},2],["cancel","A",{...FIXTURE,elapsedMs:1500,requestTimeoutMs:1000},1],
   ["identity","A",FIXTURE,1],["missing-usage","A",FIXTURE,1],["path","A",FIXTURE,1]
  ];
- for(const [control,arm,limits,count] of controls){const r=await run(root,t,arm,{budget:limits,control});assert.equal(r.status,control==="cap"?"budget_limited":"unsettled");assert.equal(r.requests,count);if(control==="path")assert.equal(r.blocked,1);}
- console.log(JSON.stringify({status:"OFFLINE_PASS",matchedRuns:8,negativeControls:controls.length,hostedInference:0,sourceHashes}));
+ const lengthControls=[["length","A",FIXTURE,1],["length-missing-usage","A",FIXTURE,1]];
+ const selected=mode==="--offline-regression"?lengthControls:[...controls,...lengthControls];
+ for(const [control,arm,limits,count] of selected){const r=await run(root,t,arm,{budget:limits,control});assert.equal(r.status,["cap","length"].includes(control)?"budget_limited":"unsettled");assert.equal(r.requests,count);if(control==="path")assert.equal(r.blocked,1);
+  if(control==="length"){assert.equal(r.attempts[0].settled,true);assert.equal(r.unsettled,0);assert.equal(r.inputTokens,23);assert.equal(r.outputTokens,FIXTURE.outputPerRequest);assert.equal(r.toolCalls,0);}
+  if(control==="length-missing-usage"){assert.equal(r.unsettled,1);assert.equal(r.attempts[0].usage,null);assert.equal(r.inputTokens,0);assert.equal(r.outputTokens,0);}
+ }
+ console.log(JSON.stringify({status:"OFFLINE_PASS",matchedRuns:mode==="--offline-regression"?0:8,negativeControls:selected.length,hostedInference:0,sourceHashes}));
 }
