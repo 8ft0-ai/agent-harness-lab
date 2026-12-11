@@ -1,0 +1,1476 @@
+{
+  "version": "pi-verification-adoption/v1",
+  "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "tasks": [
+    {
+      "id": "inventory-1",
+      "kind": "quantity",
+      "instruction": "For A,B,C,D,E,F in that order, calculate final stock. Each row is [event ID, revision, status, source, destination, units]. Retain only the highest revision of each ID (identical duplicates count once). Apply only POSTED events: subtract units from source and add to destination, with \"-\" meaning external and no stock balance. VOID or PENDING latest revisions cancel earlier versions. All rows are unordered. Return {\"values\":[A,B,C,D,E,F]} with non-negative integers.",
+      "data": {
+        "opening": {
+          "A": 34,
+          "B": 28,
+          "C": 41,
+          "D": 19,
+          "E": 36,
+          "F": 25
+        },
+        "events": [
+          [
+            "x1",
+            1,
+            "POSTED",
+            "A",
+            "B",
+            8
+          ],
+          [
+            "x2",
+            2,
+            "POSTED",
+            "-",
+            "C",
+            11
+          ],
+          [
+            "x3",
+            1,
+            "POSTED",
+            "D",
+            "-",
+            6
+          ],
+          [
+            "x4",
+            1,
+            "POSTED",
+            "E",
+            "F",
+            9
+          ],
+          [
+            "x5",
+            1,
+            "POSTED",
+            "B",
+            "D",
+            4
+          ],
+          [
+            "x6",
+            1,
+            "POSTED",
+            "-",
+            "A",
+            13
+          ],
+          [
+            "x2",
+            1,
+            "POSTED",
+            "-",
+            "C",
+            15
+          ],
+          [
+            "x7",
+            1,
+            "POSTED",
+            "F",
+            "-",
+            7
+          ],
+          [
+            "x5",
+            2,
+            "VOID",
+            "B",
+            "D",
+            4
+          ],
+          [
+            "x8",
+            1,
+            "POSTED",
+            "C",
+            "E",
+            12
+          ],
+          [
+            "x4",
+            2,
+            "POSTED",
+            "E",
+            "F",
+            5
+          ],
+          [
+            "x9",
+            1,
+            "PENDING",
+            "D",
+            "E",
+            8
+          ],
+          [
+            "x10",
+            1,
+            "POSTED",
+            "B",
+            "-",
+            3
+          ],
+          [
+            "x1",
+            1,
+            "POSTED",
+            "A",
+            "B",
+            8
+          ],
+          [
+            "x6",
+            2,
+            "POSTED",
+            "-",
+            "A",
+            10
+          ],
+          [
+            "x11",
+            1,
+            "POSTED",
+            "F",
+            "A",
+            4
+          ],
+          [
+            "x12",
+            1,
+            "POSTED",
+            "C",
+            "-",
+            2
+          ],
+          [
+            "x3",
+            2,
+            "PENDING",
+            "D",
+            "-",
+            6
+          ]
+        ]
+      },
+      "check": {
+        "length": 6,
+        "signed": false,
+        "sum": 192,
+        "partitions": [
+          {
+            "indices": [
+              0,
+              1,
+              2
+            ],
+            "sum": 111
+          },
+          {
+            "indices": [
+              3,
+              4,
+              5
+            ],
+            "sum": 81
+          }
+        ]
+      }
+    },
+    {
+      "id": "inventory-2",
+      "kind": "quantity",
+      "instruction": "For A,B,C,D,E,F in that order, calculate final stock. Each row is [event ID, revision, status, source, destination, units]. Retain only the highest revision of each ID (identical duplicates count once). Apply only POSTED events: subtract units from source and add to destination, with \"-\" meaning external and no stock balance. VOID or PENDING latest revisions cancel earlier versions. All rows are unordered. Return {\"values\":[A,B,C,D,E,F]} with non-negative integers.",
+      "data": {
+        "opening": {
+          "A": 34,
+          "B": 28,
+          "C": 41,
+          "D": 19,
+          "E": 36,
+          "F": 25
+        },
+        "events": [
+          [
+            "p1",
+            1,
+            "POSTED",
+            "A",
+            "E",
+            12
+          ],
+          [
+            "p2",
+            2,
+            "POSTED",
+            "B",
+            "C",
+            8
+          ],
+          [
+            "p3",
+            1,
+            "POSTED",
+            "-",
+            "D",
+            14
+          ],
+          [
+            "p4",
+            1,
+            "POSTED",
+            "C",
+            "-",
+            11
+          ],
+          [
+            "p5",
+            1,
+            "POSTED",
+            "F",
+            "B",
+            9
+          ],
+          [
+            "p6",
+            1,
+            "POSTED",
+            "E",
+            "D",
+            7
+          ],
+          [
+            "p2",
+            1,
+            "POSTED",
+            "B",
+            "C",
+            5
+          ],
+          [
+            "p7",
+            1,
+            "POSTED",
+            "A",
+            "-",
+            6
+          ],
+          [
+            "p8",
+            1,
+            "POSTED",
+            "-",
+            "F",
+            10
+          ],
+          [
+            "p3",
+            2,
+            "VOID",
+            "-",
+            "D",
+            14
+          ],
+          [
+            "p9",
+            1,
+            "POSTED",
+            "D",
+            "A",
+            4
+          ],
+          [
+            "p5",
+            2,
+            "POSTED",
+            "F",
+            "B",
+            6
+          ],
+          [
+            "p10",
+            1,
+            "POSTED",
+            "E",
+            "-",
+            3
+          ],
+          [
+            "p11",
+            1,
+            "POSTED",
+            "C",
+            "F",
+            5
+          ],
+          [
+            "p8",
+            2,
+            "PENDING",
+            "-",
+            "F",
+            10
+          ],
+          [
+            "p6",
+            1,
+            "POSTED",
+            "E",
+            "D",
+            7
+          ],
+          [
+            "p12",
+            1,
+            "POSTED",
+            "-",
+            "B",
+            13
+          ],
+          [
+            "p4",
+            2,
+            "POSTED",
+            "C",
+            "-",
+            7
+          ]
+        ]
+      },
+      "check": {
+        "length": 6,
+        "signed": false,
+        "sum": 180,
+        "partitions": [
+          {
+            "indices": [
+              0,
+              1,
+              2
+            ],
+            "sum": 96
+          },
+          {
+            "indices": [
+              3,
+              4,
+              5
+            ],
+            "sum": 84
+          }
+        ]
+      }
+    },
+    {
+      "id": "grouping-1",
+      "kind": "quantity",
+      "instruction": "Compute signed net totals for P,Q,R,S,T,U in order. Each row is [transaction ID, revision, source group, signed cents, state, period]. For each transaction ID keep only its highest revision (identical duplicates count once). Include only POSTED latest records in period 12. Translate source group through aliases; canonical group names map to themselves. Negative amounts are refunds. Return {\"values\":[P,Q,R,S,T,U]} as integer totals.",
+      "data": {
+        "aliases": {
+          "PX": "P",
+          "QX": "Q",
+          "RX": "R",
+          "SX": "S",
+          "TX": "T",
+          "UX": "U"
+        },
+        "rows": [
+          [
+            "a",
+            1,
+            "PX",
+            35,
+            "POSTED",
+            12
+          ],
+          [
+            "b",
+            1,
+            "Q",
+            28,
+            "POSTED",
+            12
+          ],
+          [
+            "c",
+            2,
+            "RX",
+            42,
+            "POSTED",
+            12
+          ],
+          [
+            "d",
+            1,
+            "S",
+            26,
+            "POSTED",
+            12
+          ],
+          [
+            "e",
+            1,
+            "T",
+            51,
+            "POSTED",
+            12
+          ],
+          [
+            "f",
+            1,
+            "UX",
+            39,
+            "POSTED",
+            12
+          ],
+          [
+            "g",
+            1,
+            "P",
+            -9,
+            "POSTED",
+            12
+          ],
+          [
+            "h",
+            1,
+            "QX",
+            18,
+            "POSTED",
+            12
+          ],
+          [
+            "c",
+            1,
+            "S",
+            48,
+            "POSTED",
+            12
+          ],
+          [
+            "i",
+            1,
+            "R",
+            -7,
+            "POSTED",
+            12
+          ],
+          [
+            "j",
+            1,
+            "SX",
+            12,
+            "POSTED",
+            12
+          ],
+          [
+            "k",
+            1,
+            "TX",
+            -8,
+            "POSTED",
+            12
+          ],
+          [
+            "l",
+            1,
+            "U",
+            17,
+            "POSTED",
+            12
+          ],
+          [
+            "h",
+            2,
+            "RX",
+            15,
+            "POSTED",
+            12
+          ],
+          [
+            "m",
+            1,
+            "U",
+            80,
+            "POSTED",
+            11
+          ],
+          [
+            "e",
+            2,
+            "T",
+            44,
+            "POSTED",
+            12
+          ],
+          [
+            "d",
+            2,
+            "SX",
+            26,
+            "VOID",
+            12
+          ],
+          [
+            "n",
+            1,
+            "S",
+            31,
+            "POSTED",
+            12
+          ],
+          [
+            "o",
+            1,
+            "Q",
+            -4,
+            "POSTED",
+            12
+          ],
+          [
+            "p",
+            1,
+            "P",
+            13,
+            "PENDING",
+            12
+          ],
+          [
+            "b",
+            1,
+            "Q",
+            28,
+            "POSTED",
+            12
+          ],
+          [
+            "q",
+            1,
+            "U",
+            -6,
+            "POSTED",
+            12
+          ]
+        ]
+      },
+      "check": {
+        "length": 6,
+        "signed": true,
+        "sum": 229,
+        "partitions": [
+          {
+            "indices": [
+              0,
+              1,
+              2
+            ],
+            "sum": 100
+          },
+          {
+            "indices": [
+              3,
+              4,
+              5
+            ],
+            "sum": 129
+          }
+        ]
+      }
+    },
+    {
+      "id": "grouping-2",
+      "kind": "quantity",
+      "instruction": "Compute signed net totals for P,Q,R,S,T,U in order. Each row is [transaction ID, revision, source group, signed cents, state, period]. For each transaction ID keep only its highest revision (identical duplicates count once). Include only POSTED latest records in period 12. Translate source group through aliases; canonical group names map to themselves. Negative amounts are refunds. Return {\"values\":[P,Q,R,S,T,U]} as integer totals.",
+      "data": {
+        "aliases": {
+          "PX": "P",
+          "QX": "Q",
+          "RX": "R",
+          "SX": "S",
+          "TX": "T",
+          "UX": "U"
+        },
+        "rows": [
+          [
+            "a",
+            1,
+            "P",
+            63,
+            "POSTED",
+            12
+          ],
+          [
+            "b",
+            1,
+            "QX",
+            52,
+            "POSTED",
+            12
+          ],
+          [
+            "c",
+            1,
+            "R",
+            47,
+            "POSTED",
+            12
+          ],
+          [
+            "d",
+            1,
+            "SX",
+            40,
+            "POSTED",
+            12
+          ],
+          [
+            "e",
+            1,
+            "T",
+            36,
+            "POSTED",
+            12
+          ],
+          [
+            "f",
+            1,
+            "U",
+            55,
+            "POSTED",
+            12
+          ],
+          [
+            "g",
+            1,
+            "PX",
+            -11,
+            "POSTED",
+            12
+          ],
+          [
+            "h",
+            1,
+            "Q",
+            -9,
+            "POSTED",
+            12
+          ],
+          [
+            "i",
+            1,
+            "RX",
+            -12,
+            "POSTED",
+            12
+          ],
+          [
+            "j",
+            1,
+            "SX",
+            14,
+            "POSTED",
+            12
+          ],
+          [
+            "k",
+            1,
+            "TX",
+            21,
+            "POSTED",
+            12
+          ],
+          [
+            "l",
+            1,
+            "UX",
+            -8,
+            "POSTED",
+            12
+          ],
+          [
+            "a",
+            2,
+            "QX",
+            58,
+            "POSTED",
+            12
+          ],
+          [
+            "m",
+            1,
+            "P",
+            30,
+            "POSTED",
+            12
+          ],
+          [
+            "n",
+            1,
+            "R",
+            24,
+            "POSTED",
+            12
+          ],
+          [
+            "o",
+            1,
+            "U",
+            19,
+            "POSTED",
+            12
+          ],
+          [
+            "b",
+            2,
+            "QX",
+            52,
+            "POSTED",
+            11
+          ],
+          [
+            "d",
+            2,
+            "SX",
+            33,
+            "POSTED",
+            12
+          ],
+          [
+            "k",
+            2,
+            "TX",
+            21,
+            "PENDING",
+            12
+          ],
+          [
+            "p",
+            1,
+            "T",
+            -7,
+            "POSTED",
+            12
+          ],
+          [
+            "q",
+            1,
+            "P",
+            9,
+            "VOID",
+            12
+          ],
+          [
+            "n",
+            1,
+            "R",
+            24,
+            "POSTED",
+            12
+          ],
+          [
+            "r",
+            1,
+            "S",
+            -6,
+            "POSTED",
+            12
+          ]
+        ]
+      },
+      "check": {
+        "length": 6,
+        "signed": true,
+        "sum": 263,
+        "partitions": [
+          {
+            "indices": [
+              0,
+              1,
+              2
+            ],
+            "sum": 127
+          },
+          {
+            "indices": [
+              3,
+              4,
+              5
+            ],
+            "sum": 136
+          }
+        ]
+      }
+    },
+    {
+      "id": "ordering-1",
+      "kind": "order",
+      "instruction": "Produce the unique dependency order. Each pair [before,after] is a required precedence edge. Include conditional edges only when their named flag is true. At every step select the available node with the smallest numeric priority, breaking ties alphabetically. Return {\"values\":[...]} with every node exactly once.",
+      "data": {
+        "nodes": [
+          "A",
+          "B",
+          "C",
+          "D",
+          "E",
+          "F",
+          "G",
+          "H",
+          "I",
+          "J",
+          "K",
+          "L"
+        ],
+        "priority": {
+          "A": 4,
+          "B": 2,
+          "C": 3,
+          "D": 1,
+          "E": 2,
+          "F": 4,
+          "G": 1,
+          "H": 3,
+          "I": 2,
+          "J": 1,
+          "K": 4,
+          "L": 3
+        },
+        "edges": [
+          [
+            "A",
+            "D"
+          ],
+          [
+            "B",
+            "E"
+          ],
+          [
+            "C",
+            "F"
+          ],
+          [
+            "D",
+            "G"
+          ],
+          [
+            "E",
+            "G"
+          ],
+          [
+            "F",
+            "H"
+          ],
+          [
+            "G",
+            "I"
+          ],
+          [
+            "H",
+            "I"
+          ],
+          [
+            "I",
+            "J"
+          ],
+          [
+            "B",
+            "K"
+          ],
+          [
+            "K",
+            "L"
+          ],
+          [
+            "J",
+            "L"
+          ],
+          [
+            "C",
+            "D"
+          ]
+        ],
+        "conditional": [
+          [
+            "E",
+            "H",
+            "audit"
+          ],
+          [
+            "F",
+            "K",
+            "audit"
+          ],
+          [
+            "L",
+            "A",
+            "legacy"
+          ]
+        ],
+        "flags": {
+          "audit": true,
+          "legacy": false
+        }
+      },
+      "check": {
+        "length": 12
+      }
+    },
+    {
+      "id": "ordering-2",
+      "kind": "order",
+      "instruction": "Produce the unique dependency order. Each pair [before,after] is a required precedence edge. Include conditional edges only when their named flag is true. At every step select the available node with the smallest numeric priority, breaking ties alphabetically. Return {\"values\":[...]} with every node exactly once.",
+      "data": {
+        "nodes": [
+          "A",
+          "B",
+          "C",
+          "D",
+          "E",
+          "F",
+          "G",
+          "H",
+          "I",
+          "J",
+          "K",
+          "L"
+        ],
+        "priority": {
+          "A": 3,
+          "B": 4,
+          "C": 2,
+          "D": 3,
+          "E": 1,
+          "F": 2,
+          "G": 1,
+          "H": 4,
+          "I": 3,
+          "J": 2,
+          "K": 1,
+          "L": 2
+        },
+        "edges": [
+          [
+            "B",
+            "A"
+          ],
+          [
+            "C",
+            "D"
+          ],
+          [
+            "A",
+            "E"
+          ],
+          [
+            "D",
+            "E"
+          ],
+          [
+            "E",
+            "G"
+          ],
+          [
+            "F",
+            "G"
+          ],
+          [
+            "G",
+            "H"
+          ],
+          [
+            "D",
+            "I"
+          ],
+          [
+            "I",
+            "J"
+          ],
+          [
+            "H",
+            "K"
+          ],
+          [
+            "J",
+            "K"
+          ],
+          [
+            "K",
+            "L"
+          ],
+          [
+            "C",
+            "F"
+          ]
+        ],
+        "conditional": [
+          [
+            "B",
+            "F",
+            "region"
+          ],
+          [
+            "G",
+            "J",
+            "region"
+          ],
+          [
+            "L",
+            "C",
+            "legacy"
+          ]
+        ],
+        "flags": {
+          "region": true,
+          "legacy": false
+        }
+      },
+      "check": {
+        "length": 12
+      }
+    },
+    {
+      "id": "reconciliation-1",
+      "kind": "status",
+      "instruction": "Reconcile state for A,B,C,D,E,F in order. All keys begin PENDING. Sort events by increasing sequence per key; identical duplicates count once, INVALID events are ignored. Apply these transitions only: PENDING+APPROVE=READY; READY+HOLD=HELD; HELD+RELEASE=READY; READY+CLOSE=CLOSED; CLOSED+REOPEN=PENDING. Every other combination is a no-op. Return {\"values\":[A,B,C,D,E,F]} with final states.",
+      "data": {
+        "events": [
+          [
+            "A",
+            3,
+            "HOLD"
+          ],
+          [
+            "B",
+            7,
+            "CLOSE"
+          ],
+          [
+            "C",
+            6,
+            "RELEASE"
+          ],
+          [
+            "D",
+            2,
+            "APPROVE"
+          ],
+          [
+            "E",
+            4,
+            "CLOSE"
+          ],
+          [
+            "F",
+            5,
+            "HOLD"
+          ],
+          [
+            "A",
+            1,
+            "APPROVE"
+          ],
+          [
+            "B",
+            3,
+            "HOLD"
+          ],
+          [
+            "C",
+            2,
+            "APPROVE"
+          ],
+          [
+            "D",
+            4,
+            "CLOSE"
+          ],
+          [
+            "E",
+            1,
+            "APPROVE"
+          ],
+          [
+            "F",
+            1,
+            "HOLD"
+          ],
+          [
+            "A",
+            5,
+            "RELEASE"
+          ],
+          [
+            "B",
+            5,
+            "RELEASE"
+          ],
+          [
+            "C",
+            4,
+            "HOLD"
+          ],
+          [
+            "D",
+            6,
+            "REOPEN"
+          ],
+          [
+            "E",
+            6,
+            "REOPEN"
+          ],
+          [
+            "F",
+            3,
+            "APPROVE"
+          ],
+          [
+            "A",
+            7,
+            "CLOSE"
+          ],
+          [
+            "B",
+            1,
+            "APPROVE"
+          ],
+          [
+            "C",
+            8,
+            "INVALID"
+          ],
+          [
+            "D",
+            8,
+            "HOLD"
+          ],
+          [
+            "E",
+            8,
+            "APPROVE"
+          ],
+          [
+            "F",
+            7,
+            "CLOSE"
+          ],
+          [
+            "A",
+            3,
+            "HOLD"
+          ],
+          [
+            "B",
+            9,
+            "INVALID"
+          ],
+          [
+            "D",
+            10,
+            "APPROVE"
+          ]
+        ]
+      },
+      "check": {
+        "length": 6,
+        "allowed": [
+          "PENDING",
+          "READY",
+          "HELD",
+          "CLOSED"
+        ],
+        "counts": {
+          "PENDING": 0,
+          "READY": 3,
+          "HELD": 1,
+          "CLOSED": 2
+        }
+      }
+    },
+    {
+      "id": "reconciliation-2",
+      "kind": "status",
+      "instruction": "Reconcile state for A,B,C,D,E,F in order. All keys begin PENDING. Sort events by increasing sequence per key; identical duplicates count once, INVALID events are ignored. Apply these transitions only: PENDING+APPROVE=READY; READY+HOLD=HELD; HELD+RELEASE=READY; READY+CLOSE=CLOSED; CLOSED+REOPEN=PENDING. Every other combination is a no-op. Return {\"values\":[A,B,C,D,E,F]} with final states.",
+      "data": {
+        "events": [
+          [
+            "A",
+            5,
+            "CLOSE"
+          ],
+          [
+            "B",
+            4,
+            "REOPEN"
+          ],
+          [
+            "C",
+            3,
+            "HOLD"
+          ],
+          [
+            "D",
+            8,
+            "CLOSE"
+          ],
+          [
+            "E",
+            7,
+            "RELEASE"
+          ],
+          [
+            "F",
+            4,
+            "APPROVE"
+          ],
+          [
+            "A",
+            1,
+            "APPROVE"
+          ],
+          [
+            "B",
+            2,
+            "APPROVE"
+          ],
+          [
+            "C",
+            1,
+            "APPROVE"
+          ],
+          [
+            "D",
+            1,
+            "APPROVE"
+          ],
+          [
+            "E",
+            1,
+            "APPROVE"
+          ],
+          [
+            "F",
+            1,
+            "CLOSE"
+          ],
+          [
+            "A",
+            3,
+            "HOLD"
+          ],
+          [
+            "B",
+            3,
+            "CLOSE"
+          ],
+          [
+            "C",
+            5,
+            "CLOSE"
+          ],
+          [
+            "D",
+            3,
+            "HOLD"
+          ],
+          [
+            "E",
+            3,
+            "HOLD"
+          ],
+          [
+            "F",
+            6,
+            "CLOSE"
+          ],
+          [
+            "A",
+            7,
+            "RELEASE"
+          ],
+          [
+            "B",
+            6,
+            "HOLD"
+          ],
+          [
+            "C",
+            7,
+            "RELEASE"
+          ],
+          [
+            "D",
+            5,
+            "RELEASE"
+          ],
+          [
+            "E",
+            5,
+            "CLOSE"
+          ],
+          [
+            "F",
+            8,
+            "REOPEN"
+          ],
+          [
+            "A",
+            9,
+            "HOLD"
+          ],
+          [
+            "B",
+            8,
+            "APPROVE"
+          ],
+          [
+            "C",
+            9,
+            "CLOSE"
+          ],
+          [
+            "D",
+            10,
+            "INVALID"
+          ],
+          [
+            "E",
+            9,
+            "HOLD"
+          ],
+          [
+            "F",
+            10,
+            "INVALID"
+          ],
+          [
+            "E",
+            3,
+            "HOLD"
+          ]
+        ]
+      },
+      "check": {
+        "length": 6,
+        "allowed": [
+          "PENDING",
+          "READY",
+          "HELD",
+          "CLOSED"
+        ],
+        "counts": {
+          "PENDING": 1,
+          "READY": 1,
+          "HELD": 2,
+          "CLOSED": 2
+        }
+      }
+    }
+  ],
+  "order": [
+    [
+      "inventory-1",
+      "A"
+    ],
+    [
+      "inventory-1",
+      "B"
+    ],
+    [
+      "inventory-1",
+      "C"
+    ],
+    [
+      "inventory-2",
+      "B"
+    ],
+    [
+      "inventory-2",
+      "C"
+    ],
+    [
+      "inventory-2",
+      "A"
+    ],
+    [
+      "grouping-1",
+      "C"
+    ],
+    [
+      "grouping-1",
+      "A"
+    ],
+    [
+      "grouping-1",
+      "B"
+    ],
+    [
+      "grouping-2",
+      "A"
+    ],
+    [
+      "grouping-2",
+      "C"
+    ],
+    [
+      "grouping-2",
+      "B"
+    ],
+    [
+      "ordering-1",
+      "C"
+    ],
+    [
+      "ordering-1",
+      "B"
+    ],
+    [
+      "ordering-1",
+      "A"
+    ],
+    [
+      "ordering-2",
+      "B"
+    ],
+    [
+      "ordering-2",
+      "A"
+    ],
+    [
+      "ordering-2",
+      "C"
+    ],
+    [
+      "reconciliation-1",
+      "A"
+    ],
+    [
+      "reconciliation-1",
+      "B"
+    ],
+    [
+      "reconciliation-1",
+      "C"
+    ],
+    [
+      "reconciliation-2",
+      "B"
+    ],
+    [
+      "reconciliation-2",
+      "C"
+    ],
+    [
+      "reconciliation-2",
+      "A"
+    ]
+  ]
+}
