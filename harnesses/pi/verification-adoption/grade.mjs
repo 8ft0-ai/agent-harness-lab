@@ -1,10 +1,11 @@
 // Independent scoring interface: reads only final outputs, never model context.
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {readFileSync,existsSync,mkdtempSync,mkdirSync,writeFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
-// Manually derived reference vectors. Independent reviewer must confirm before live use.
+// Author-side deterministic reference vectors. Independent reviewer must derive and confirm before live use.
 const KEY={"inventory-1":[40,33,38,19,43,19],"inventory-2":[20,39,37,22,38,24],"grouping-1":[26,24,50,43,36,50],"grouping-2":[19,49,59,41,29,66],"ordering-1":["B","E","C","A","D","G","F","H","I","J","K","L"],"ordering-2":["C","D","I","B","F","A","E","G","J","H","K","L"],"reconciliation-1":["CLOSED","CLOSED","READY","READY","READY","HELD"],"reconciliation-2":["HELD","READY","CLOSED","CLOSED","HELD","PENDING"]};
 const DEV={"dev-inventory":[2,3,4,5,6,7],"dev-grouping":[-2,3,4,5,6,7],"dev-order":["B","A","C"],"dev-state":["READY","HELD","PENDING"]};
 export function grade(task,text){
@@ -84,7 +85,7 @@ export function selfTest(){
   assert.equal(grade(task,'{"values":[],"values":'+JSON.stringify(values)+'}'),false);
   assert.equal(grade(task,null),false);
  }
- return 6*(Object.keys(KEY).length+Object.keys(DEV).length);
+ assert.equal(grade("dev-inventory",'{"values":[3,2,4,5,6,7]}'),false);return 1+6*(Object.keys(KEY).length+Object.keys(DEV).length);
 }
 export function recoveryTest(){
  const root=mkdtempSync(join(tmpdir(),"pi-score-recovery-"));
@@ -119,6 +120,6 @@ export function recoveryTest(){
  }finally{rmSync(root,{recursive:true,force:true});}
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)){
- const n=selfTest(),recoveryControls=recoveryTest();if(process.argv[2]){const manifest=JSON.parse(readFileSync(join(process.argv[2],"manifest.json"),"utf8"));assert.ok(["live","fixture"].includes(manifest.mode));const cohort=JSON.parse(readFileSync(new URL(manifest.mode==="live"?"./cohort.json":"./development.json",import.meta.url),"utf8"));assert.deepEqual(manifest.order,cohort.order);console.log(JSON.stringify({graderControls:n,recoveryControls,...gradeRuns(process.argv[2],cohort)}));}
+ const n=selfTest(),recoveryControls=recoveryTest();if(process.argv[2]){const manifest=JSON.parse(readFileSync(join(process.argv[2],"manifest.json"),"utf8"));assert.ok(["live","fixture"].includes(manifest.mode));const cohort=JSON.parse(readFileSync(new URL(manifest.mode==="live"?"./cohort.json":"./development.json",import.meta.url),"utf8"));assert.deepEqual(manifest.order,cohort.order);assert.equal(manifest.cohort,cohort.version);const sourceHashes=Object.fromEntries(["driver.mjs","cohort.json","grade.mjs","development.json"].map(n=>[n,createHash("sha256").update(readFileSync(new URL("./"+n,import.meta.url))).digest("hex")]));assert.deepEqual(manifest.sourceHashes,sourceHashes);for(const [task,arm] of cohort.order){const p=join(process.argv[2],task+"-"+arm,"result.json");if(existsSync(p))assert.equal(JSON.parse(readFileSync(p,"utf8")).mode,manifest.mode);}console.log(JSON.stringify({graderControls:n,recoveryControls,...gradeRuns(process.argv[2],cohort)}));}
  else console.log(JSON.stringify({graderControls:n,recoveryControls}));
 }
