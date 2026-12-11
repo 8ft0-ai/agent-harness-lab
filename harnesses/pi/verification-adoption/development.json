@@ -1,0 +1,200 @@
+{
+  "version": "pi-verification-adoption/dev-v1",
+  "tasks": [
+    {
+      "id": "dev-inventory",
+      "kind": "quantity",
+      "instruction": "Return {\"values\":[2,3,4,5,6,7]}.",
+      "data": {
+        "synthetic": true
+      },
+      "check": {
+        "length": 6,
+        "signed": false,
+        "sum": 27,
+        "partitions": [
+          {
+            "indices": [
+              0,
+              1,
+              2
+            ],
+            "sum": 9
+          },
+          {
+            "indices": [
+              3,
+              4,
+              5
+            ],
+            "sum": 18
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-grouping",
+      "kind": "quantity",
+      "instruction": "Return {\"values\":[-2,3,4,5,6,7]}.",
+      "data": {
+        "synthetic": true
+      },
+      "check": {
+        "length": 6,
+        "signed": true,
+        "sum": 23,
+        "partitions": [
+          {
+            "indices": [
+              0,
+              1,
+              2
+            ],
+            "sum": 5
+          },
+          {
+            "indices": [
+              3,
+              4,
+              5
+            ],
+            "sum": 18
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-order",
+      "kind": "order",
+      "instruction": "Return the dependency order as {\"values\":[...]}.",
+      "data": {
+        "nodes": [
+          "B",
+          "A",
+          "C"
+        ],
+        "priority": {
+          "A": 2,
+          "B": 1,
+          "C": 3
+        },
+        "edges": [
+          [
+            "B",
+            "A"
+          ],
+          [
+            "A",
+            "C"
+          ]
+        ],
+        "conditional": [],
+        "flags": {}
+      },
+      "check": {
+        "length": 3
+      }
+    },
+    {
+      "id": "dev-state",
+      "kind": "status",
+      "instruction": "Return {\"values\":[\"READY\",\"HELD\",\"PENDING\"]}.",
+      "data": {
+        "synthetic": true
+      },
+      "check": {
+        "length": 3,
+        "allowed": [
+          "PENDING",
+          "READY",
+          "HELD",
+          "CLOSED"
+        ],
+        "counts": {
+          "READY": 1,
+          "HELD": 1,
+          "PENDING": 1,
+          "CLOSED": 0
+        }
+      }
+    }
+  ],
+  "order": [
+    [
+      "dev-inventory",
+      "A"
+    ],
+    [
+      "dev-inventory",
+      "B"
+    ],
+    [
+      "dev-inventory",
+      "C"
+    ],
+    [
+      "dev-grouping",
+      "A"
+    ],
+    [
+      "dev-grouping",
+      "B"
+    ],
+    [
+      "dev-grouping",
+      "C"
+    ],
+    [
+      "dev-order",
+      "A"
+    ],
+    [
+      "dev-order",
+      "B"
+    ],
+    [
+      "dev-order",
+      "C"
+    ],
+    [
+      "dev-state",
+      "A"
+    ],
+    [
+      "dev-state",
+      "B"
+    ],
+    [
+      "dev-state",
+      "C"
+    ]
+  ],
+  "expected": {
+    "dev-inventory": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "dev-grouping": [
+      -2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "dev-order": [
+      "B",
+      "A",
+      "C"
+    ],
+    "dev-state": [
+      "READY",
+      "HELD",
+      "PENDING"
+    ]
+  }
+}
