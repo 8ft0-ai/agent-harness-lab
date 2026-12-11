@@ -26,6 +26,7 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const writeJSON=(path,data)=>{const tmp=path+".tmp";const fd=openSync(tmp,"wx",0o600);try{writeSync(fd,JSON.stringify(data,null,2)+"\n");fsyncSync(fd);}finally{closeSync(fd);}renameSync(tmp,path);};
 function verify(task,text){
  if(typeof text!=="string"||text.length>4096)return "REJECT: candidate size or format";
+ if(!/^\s*\{\s*"values"\s*:\s*\[[^\[\]{}]*\]\s*\}\s*$/.test(text))return "REJECT: required single values object";
  let x;try{x=JSON.parse(text);}catch{return "REJECT: invalid JSON";}
  if(!exactKeys(x,["values"])||!Array.isArray(x.values)||x.values.length!==task.check.length)return "REJECT: required values vector";
  const v=x.values;
@@ -54,7 +55,7 @@ function fixture(task,arm,control){
    assert.equal(req.method,"POST");assert.equal(req.url,"/v1/chat/completions");assert.equal(req.headers.authorization,"Bearer synthetic-only");
    let body="";for await(const c of req){body+=c;assert.ok(body.length<=32768);}
    const p=JSON.parse(body);assert.equal(p.model,MODEL);assert.equal(p.stream,true);assert.equal(p.stream_options?.include_usage,true);
-   assert.deepEqual(p.tools.map(t=>t.function.name).sort(),arm==="A"?["read"]:["read","verify_candidate"]);assert.equal(p.messages.some(m=>m.role==="user"&&String(m.content).includes("Before final submission, consider using verify_candidate")),arm==="C");
+   assert.deepEqual(p.tools.map(t=>t.function.name).sort(),arm==="A"?["read"]:["read","verify_candidate"]);assert.equal(p.messages.some(m=>m.role==="user"&&JSON.stringify(m.content).includes("Before final submission, consider using verify_candidate")),arm==="C");
    if(control==="quota"){res.writeHead(429,{"Content-Type":"application/json","Retry-After":"0"});res.end('{"error":{"message":"synthetic quota","type":"rate_limit_error"}}');return;}
    if(control==="cancel"){res.writeHead(200,{"Content-Type":"text/event-stream"});res.flushHeaders();return;}
    if(n===2)assert.ok(p.messages.some(m=>m.role==="tool"&&m.tool_call_id==="read_1"&&String(m.content).includes(task.data?Object.keys(task.data)[0]:"data")),"read result absent");
@@ -207,6 +208,9 @@ if(mode!=="--offline-regression")for(const [id,arm] of activeCohort.order){
  else if(result.status==="unsettled"){console.log(JSON.stringify({status:"STOP",task:id,arm}));process.exitCode=2;break;}
 }
 if(!live){
+ let verifierControls=0;for(const t of development.tasks){assert.ok(verify(t,jsonValues(expected[t.id])).startsWith("PASS"));assert.ok(verify(t,jsonValues(wrong(t))).startsWith("REJECT"));assert.ok(verify(t,`{"values":[],"values":${JSON.stringify(expected[t.id])}}`).startsWith("REJECT"));verifierControls+=3;}
+ // A subtotal-preserving wrong candidate is deliberately not certified by the verifier.
+ const partial=development.tasks[0],swapped=[...expected[partial.id]];[swapped[0],swapped[1]]=[swapped[1],swapped[0]];assert.ok(verify(partial,jsonValues(swapped)).startsWith("PASS"));verifierControls++;
  const t=development.tasks[0];
  const controls=[
   ["quota","A",FIXTURE,1],["cap","B",{...FIXTURE,requests:2},2],["cancel","A",{...FIXTURE,elapsedMs:1500,requestTimeoutMs:1000},1],
@@ -218,5 +222,5 @@ if(!live){
   if(control==="length"){assert.equal(r.attempts[0].settled,true);assert.equal(r.unsettled,0);assert.equal(r.inputTokens,23);assert.equal(r.outputTokens,FIXTURE.outputPerRequest);assert.equal(r.toolCalls,0);}
   if(control==="length-missing-usage"){assert.equal(r.unsettled,1);assert.equal(r.attempts[0].usage,null);assert.equal(r.inputTokens,0);assert.equal(r.outputTokens,0);}
  }
- console.log(JSON.stringify({status:"OFFLINE_PASS",matchedRuns:mode==="--offline-regression"?0:development.order.length,negativeControls:selected.length,hostedInference:0,sourceHashes}));
+ console.log(JSON.stringify({status:"OFFLINE_PASS",matchedRuns:mode==="--offline-regression"?0:development.order.length,negativeControls:selected.length,verifierControls,hostedInference:0,sourceHashes}));
 }
