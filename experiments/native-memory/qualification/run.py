@@ -28,5 +28,6 @@ with tempfile.TemporaryDirectory() as tmp:
                 raise SystemExit('digest mismatch')
         if path != pilot.CLI:
             cmd+=['--ro-bind',str(path),'/probe/'+name]
+    cmd+=['--ro-bind',str(here/'direct.py'),'/probe/direct.py']
     cmd+=['--ro-bind',str(here/'probe.py'),'/probe/probe.py','python3','-B','/probe/probe.py']
     pilot.execute(cmd,check=True,timeout=45)

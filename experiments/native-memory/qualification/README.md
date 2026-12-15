@@ -36,3 +36,48 @@ Read the printed verdicts for compatibility. No upstream or live MCP call occurs
 Do not route the frozen pilot through this path. No live provider entitlement,
 end-to-end extraction, consolidation quality or retrieval was tested. The two
 owner-authenticated arms remain separate from this disposable test.
+
+## Direct NVIDIA follow-up · 15 December 2026
+
+The same offline command now compares the unmodified translator with a
+process-local override for the exact strict v2 schema. The override maps
+Responses `text.format` to Chat Completions `response_format.json_schema`.
+It leaves ordinary text requests unchanged. The probe rejects a non-strict
+schema, a different schema and an empty name. It checks eight synthetic
+response classifications without retaining content.
+
+Codex 0.177.3 passed a scripted JSON round trip with `exec --ephemeral
+--output-schema`. This tests the extraction wire format only. A separate
+interactive run exercised a synthetic `exec_command` call, matching tool
+result and continuation, plus a startup consolidation request. No learning
+history was supplied. The original MCP tool restrictions still apply.
+
+### Separate live diagnostic
+
+A trusted operator used the pinned bridge translation in a disposable offline
+namespace and a host-side HTTPS client for one synthetic request to NVIDIA
+Build. The operator confirmed free-tier access. The model catalog listed
+`nvidia/nemotron-3.5-super-vl-120b-a12b`. The client sent a short synthetic
+path-parsing lesson, the strict two-string schema, low effort and a maximum
+of 512 output tokens. No tools, alternate model, retries or paid fallback.
+The [provider reference](https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b/apireference)
+lists none, low and high effort. The frozen pilot specifies medium. This
+diagnostic used low for the extraction check only.
+
+| Observation | Outcome |
+| --- | --- |
+| HTTP and elapsed time | 200 in 3.59 seconds |
+| Reported tokens | 43 prompt, 457 completion, 500 total |
+| Combined response check | Failed |
+| Remaining allowance | Unverified. No rate-limit headers observed |
+
+The first diagnostic grouped model identity, finish reason and decoded
+output validation. The raw reply was discarded. The precise failure is
+unknown. The eight-way classifier was added afterwards and tested only with
+scripted inputs. It cannot identify the earlier failure retroactively.
+
+**Decision**. Keep the direct route out of the scored pilot. Future qualification
+needs an attributable valid response, a compatible frozen effort setting and
+a way to enforce the remaining allowance across shared use. No real native
+memory generation or retrieval result was obtained. The authenticated
+subscription profiles and frozen inputs were unchanged.
