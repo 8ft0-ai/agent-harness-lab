@@ -1,5 +1,9 @@
 # Native Codex memory screening pilot · issue 16
 
+
+[Completed direct NVIDIA pilot and decision](RESULTS.md) · [Direct protocol](DIRECT.md)
+
+The subscription procedure below is the original design. The direct run used the linked freeze.
 Nexus Linux x86-64, Codex CLI 0.177.3 (binary SHA-256 in pilot.py), Python 3.13,
 Bubblewrap 0.12.0. Base f7f2cbc1ca2c7b8ca3b537d970015c6e98fd3209.
 The staged experiment is local. No live CI. Run commands here from a trusted
