@@ -1,0 +1,59 @@
+model_provider = "benchmark"
+cli_auth_credentials_store = "file"
+model = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+model_reasoning_effort = "none"
+approval_policy = "never"
+default_permissions = "pilot"
+web_search = "disabled"
+check_for_update_on_startup = false
+
+[analytics]
+enabled = false
+
+[permissions.pilot.filesystem]
+"/usr" = "read"
+"/opt" = "read"
+"/lib" = "read"
+"/lib64" = "read"
+"/bin" = "read"
+"/etc" = "read"
+"/tmp" = "write"
+"/work" = "write"
+"/state/memories_v2" = "read"
+
+[permissions.pilot.network]
+enabled = false
+
+[features]
+memories = ARM
+external_agent_memory_import = false
+chronicle = false
+
+[memories]
+extract_model = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+consolidation_model = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+version = "v2"
+dual_write = false
+generate_memories = ARM
+use_memories = ARM
+min_rollout_idle_hours = 1
+max_rollouts_per_startup = 3
+
+[projects."/work/ledger"]
+trust_level = "trusted"
+[projects."/work/routes"]
+trust_level = "trusted"
+[projects."/work/queue"]
+trust_level = "trusted"
+[projects."/work/garden"]
+trust_level = "trusted"
+[projects."/work/control"]
+trust_level = "trusted"
+
+[model_providers.benchmark]
+name = "Benchmark"
+base_url = "http://127.0.0.1:8017/v1"
+env_key = "CODEX_BRIDGE_TOKEN"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
