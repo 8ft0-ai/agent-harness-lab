@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 
 const sources = {
-  "driver.mjs": "25d8911ea87f6eaa775db695f20646dd79ff81d12a170d0cd08b8f7498eecdf2",
+  "driver.mjs": "e5c2713fc2ffbc3adc5f4f758bdc51c77175d7989242c2886235abfa49b7ebfc",
   "cohort.json": "6ae7e2f1f231fee3bd8f331fd36eeb145c831d799c455c60de4f05abd87a1155",
   "development.json": "13727a94d1230718d343a31b8c501fe6d0c664cb1f1dbcc9fe80a99f935a4770",
   "grade.mjs": "e19627ab2f4d61fca7cef78bbd9efd0162c0013baa507b7f0ea87a88e78bb2c2",
@@ -68,14 +68,14 @@ export function cachePartition(wire) {
   return {read,written};
 }
 
-export function usageMatches(wire, pi) {
+export function usageMatches(wire, pi, maxOutput=4096) {
   const cache = cachePartition(wire);
   if (!cache || !pi) return false;
   const {read,written} = cache;
   const count = n => Number.isSafeInteger(n) && n >= 0;
   const {prompt_tokens: input, completion_tokens: output, total_tokens: total} = wire;
   return [input,output,total,read,written].every(count) &&
-    output <= 4096 && input + output === total &&
+    output <= maxOutput && input + output === total &&
     pi.cacheRead === read && pi.cacheWrite === written &&
     pi.input === input - read - written && pi.output === output && pi.totalTokens === total;
 }

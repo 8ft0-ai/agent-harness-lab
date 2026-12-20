@@ -18,4 +18,4 @@ docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
 docker run --rm --network none --read-only --user "$(id -u):$(id -g)" --cap-drop ALL \
   --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
   --env HOME=/tmp -v "$root:/pi:ro" -w /pi/verification-adoption "$image" \
-  bash -ec 'node continuation.test.mjs && node hosted.test.mjs'
+  bash -ec 'node continuation.test.mjs && node hosted.test.mjs && node breaker.test.mjs'
