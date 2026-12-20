@@ -10,6 +10,7 @@ import {performance} from "node:perf_hooks";
 import {createAgentSession,DefaultResourceLoader,ModelRuntime,SessionManager,SettingsManager} from "@earendil-works/pi-coding-agent";
 import {Type} from "typebox";
 
+const {BREAKERS,repetitionGuard}=await import("./breakers.mjs");
 const cohort=JSON.parse(readFileSync(new URL("./cohort.json",import.meta.url),"utf8"));
 const development=JSON.parse(readFileSync(new URL("./development.json",import.meta.url),"utf8"));
 const MODEL=cohort.model, ENDPOINT="https://integrate.api.nvidia.com/v1/chat/completions";
@@ -106,9 +107,12 @@ async function run(root,task,arm,{live=false,budget,control=""}){
  mkdirSync(dir,{mode:0o700});const cwd=join(dir,"workspace"),agentDir=join(dir,"profile");mkdirSync(cwd,{mode:0o700});mkdirSync(agentDir,{mode:0o700});
  writeJSON(join(cwd,"task.json"),{id:task.id,instruction:task.instruction,data:task.data});
  const path=join(cwd,"task.json");
+ const repeated=repetitionGuard();
+ let breaker=null,peakBytes=0,peakMs=0;
+ const trip=reason=>{breaker??=reason;budgetLimited=true;};
  const ledger=[],attempts=[],verification=[];let session,server,fx,timer,active=null,blocked=0,toolCalls=0,reserved=0,stopReason=null,failed=false,budgetLimited=false;
  const record=row=>{const v={seq:ledger.length+1,...row};const fd=openSync(join(dir,"journal.jsonl"),"a",0o600);try{writeSync(fd,JSON.stringify(v)+"\n");fsyncSync(fd);}finally{closeSync(fd);}ledger.push(v);};
- const reject=reason=>{record({event:"rejected",reason});if(reason==="request_ceiling"||reason==="elapsed_limit")budgetLimited=true;failed=true;throw Error("dispatch rejected: "+reason);};
+ const reject=reason=>{record({event:"rejected",reason});if(reason==="request_ceiling"||reason==="elapsed_limit"||reason==="request_bytes")trip(reason);failed=true;throw Error("dispatch rejected: "+reason);};
  const aborter=new AbortController();const start=performance.now(),deadline=start+budget.elapsedMs;
  let finalText=null,inputTokens=0,outputTokens=0;
  try{
@@ -117,7 +121,7 @@ async function run(root,task,arm,{live=false,budget,control=""}){
   else{fx=fixture(task,arm,control);server=fx.server;await new Promise((ok,fail)=>{server.once("error",fail);server.listen(0,"127.0.0.1",ok);});endpoint="http://127.0.0.1:"+server.address().port+"/v1/chat/completions";apiKey="synthetic-only";}
   const baseUrl=endpoint.slice(0,-"/chat/completions".length),modelsPath=join(agentDir,"models.json");
   // The live key stays in process memory, never the profile or journal.
-  writeJSON(modelsPath,{providers:{nvidia:{baseUrl,api:"openai-completions",...(live?{}:{apiKey:"synthetic-only"}),models:[{id:MODEL,name:"Lightning",reasoning:false,input:["text"],contextWindow:32768,maxTokens:budget.outputPerRequest,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}}});
+  writeJSON(modelsPath,{providers:{nvidia:{baseUrl,api:"openai-completions",...(live?{}:{apiKey:"synthetic-only"}),models:[{id:MODEL,name:"Lightning",reasoning:false,input:["text"],contextWindow:mode==="--breakers"?1000000:32768,maxTokens:budget.outputPerRequest,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}}});
   const runtime=await ModelRuntime.create({modelsPath,authPath:join(agentDir,"auth.json"),allowModelNetwork:false,refreshOnCreate:false});
   if(live)await runtime.setRuntimeApiKey("nvidia",apiKey);
   const model=runtime.getModel("nvidia",MODEL);assert.equal(model?.id,MODEL);assert.equal(model?.baseUrl,baseUrl);
@@ -132,8 +136,10 @@ async function run(root,task,arm,{live=false,budget,control=""}){
   const nativeTool=session.agent.beforeToolCall;
   session.agent.beforeToolCall=async(ctx,signal)=>{
    const name=ctx.toolCall.name;toolCalls++;
-   const overBudget=toolCalls>budget.tools;if(overBudget)budgetLimited=true;
-   const valid=names.includes(name)&&!overBudget&&!failed&&!aborter.signal.aborted&&(name!=="read"||(typeof ctx.args?.path==="string"&&(ctx.args.path==="task.json"||ctx.args.path===path)));
+   const overBudget=toolCalls>budget.tools;if(overBudget)trip("tools");
+   const loop=mode==="--breakers"&&repeated(name,ctx.args);
+   if(loop)trip("repetition");
+   const valid=names.includes(name)&&!overBudget&&!loop&&!failed&&!aborter.signal.aborted&&(name!=="read"||(typeof ctx.args?.path==="string"&&(ctx.args.path==="task.json"||ctx.args.path===path)));
    record({event:"tool",name,allowed:valid});
    if(!valid){blocked++;failed=true;return {block:true,terminate:true,reason:"tool outside frozen task boundary"};}
    return nativeTool?.(ctx,signal);
@@ -144,18 +150,24 @@ async function run(root,task,arm,{live=false,budget,control=""}){
    if(failed||aborter.signal.aborted)reject("previous_failure");
    if(active&&!active.settled)reject("unsettled_previous_attempt");
    if(url!==endpoint||(init.method??input?.method)!=="POST")reject("destination");
-   if(typeof init.body!=="string"||Buffer.byteLength(init.body)>budget.requestBytes)reject("body");
+   if(typeof init.body!=="string")reject("body");
+   peakBytes=Math.max(peakBytes,Buffer.byteLength(init.body));
+   if(peakBytes>budget.requestBytes)reject("request_bytes");
    let p;try{p=JSON.parse(init.body);}catch{reject("body");}
    if(!p||p.model!==MODEL||p.stream!==true||!integer(p.max_tokens)||p.max_tokens<1||p.max_tokens>budget.outputPerRequest)reject("model_or_output_limit");
    if(attempts.length>=budget.requests||reserved+p.max_tokens>budget.outputReserved)reject("request_ceiling");
    const remaining=Math.floor(deadline-performance.now());if(remaining<1)reject("elapsed_limit");
-   active={index:attempts.length+1,reserved:p.max_tokens,settled:false,usage:null,reportedModel:null,responseId:null,charge:"absent",http:null};attempts.push(active);reserved+=p.max_tokens;
+   active={started:performance.now(),index:attempts.length+1,reserved:p.max_tokens,settled:false,usage:null,reportedModel:null,responseId:null,charge:"absent",http:null};attempts.push(active);reserved+=p.max_tokens;
    record({event:"admitted",index:active.index,requestSha256:sha(init.body),bytes:Buffer.byteLength(init.body),maxTokens:p.max_tokens,reserved});
-   const signals=[aborter.signal,AbortSignal.timeout(Math.min(remaining,budget.requestTimeoutMs))];if(init.signal)signals.push(init.signal);if(input instanceof Request)signals.push(input.signal);
+   const current=active,timeout=AbortSignal.timeout(Math.min(remaining,budget.requestTimeoutMs));
+   timeout.addEventListener("abort",()=>{
+    if(!current.settled&&active===current&&!failed){trip(remaining<=budget.requestTimeoutMs?"session_timeout":"request_timeout");failed=true;}
+   },{once:true});
+   const signals=[aborter.signal,timeout];if(init.signal)signals.push(init.signal);if(input instanceof Request)signals.push(input.signal);
    try{
     const response=await nativeFetch(input,{...init,redirect:"error",signal:AbortSignal.any(signals)});
     active.http=response.status;record({event:"http",index:active.index,status:response.status});
-    if(!response.ok)failed=true;
+    if(!response.ok){failed=true;breaker="provider_http";}
     return response;
    }catch(e){failed=true;record({event:"transport_error",index:active.index});throw e;}
   }
@@ -188,14 +200,15 @@ async function run(root,task,arm,{live=false,budget,control=""}){
    if(e.type!=="message_end"||e.message?.role!=="assistant")return;
    const m=e.message;stopReason=m.stopReason;
    if(active&&!active.settled){
+    peakMs=Math.max(peakMs,Math.round(performance.now()-active.started));
     const u=active.usage;
     const ok=!failed&&active.http===200&&active.reportedModel===MODEL&&active.responseId&&u&&m.model===MODEL&&m.provider==="nvidia"&&(
      continuation ? continuation.usageMatches({prompt_tokens:u.input,completion_tokens:u.output,total_tokens:u.total,
-      prompt_tokens_details:{cached_tokens:u.read,cache_write_tokens:u.written}},m.usage)
+      prompt_tokens_details:{cached_tokens:u.read,cache_write_tokens:u.written}},m.usage,budget.outputPerRequest)
       : m.usage?.input===u.input&&m.usage?.output===u.output&&m.usage?.totalTokens===u.total
     )&&!["error","aborted"].includes(m.stopReason);
     if(ok){active.settled=true;inputTokens+=u.input;outputTokens+=u.output;record({event:"settled",index:active.index,stopReason:m.stopReason});
-     if(m.stopReason==="length"){budgetLimited=true;failed=true;}
+     if(m.stopReason==="length"){trip("length");failed=true;}
     }
     else{failed=true;record({event:"unsettled",index:active.index,stopReason:m.stopReason});}
    }else if(["error","aborted"].includes(m.stopReason))failed=true;
@@ -207,13 +220,13 @@ async function run(root,task,arm,{live=false,budget,control=""}){
    return nativeStream(m,context,{...options,apiKey,fetch:guardedFetch,onProviderStreamEvent:wireEvent,maxRetries:0,maxTokens:budget.outputPerRequest,timeoutMs:budget.requestTimeoutMs,temperature:1});
   };
   record({event:"start",task:task.id,arm,mode:live?"live":"fixture",budget,model:MODEL,sourceHashes});
-  timer=setTimeout(()=>{if(!failed)budgetLimited=true;failed=true;aborter.abort();record({event:"deadline"});void session.abort().catch(()=>{});},Math.max(1,deadline-performance.now()));
+  timer=setTimeout(()=>{if(!failed)trip("session_timeout");failed=true;aborter.abort();record({event:"deadline"});void session.abort().catch(()=>{});},Math.max(1,deadline-performance.now()));
   await session.prompt("Read task.json and solve the task. Use only the enabled tools if helpful. Return only the requested JSON object."+(arm==="C"?" Before final submission, consider using verify_candidate to check your proposed answer and correct any identified constraint violations. You choose whether to call it.":""));
  }catch(e){failed=true;record({event:"run_error",category:e?.name??"Error"});}
  finally{clearTimeout(timer);aborter.abort();session?.dispose();if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}}
  const allSettled=attempts.every(a=>a.settled);
  const status=!failed&&stopReason==="stop"&&attempts.length>0&&allSettled?"complete":budgetLimited&&allSettled?"budget_limited":"unsettled";
- const result={task:task.id,arm,status,mode:live?"live":"fixture",finalText,requests:attempts.length,toolCalls,blocked,verification,inputTokens,outputTokens,unsettled:attempts.filter(a=>!a.settled).length,reserved,elapsedMs:Math.round(performance.now()-start),attempts,chargeVerified:false};
+ const result={breaker,peakBytes,peakMs,task:task.id,arm,status,mode:live?"live":"fixture",finalText,requests:attempts.length,toolCalls,blocked,verification,inputTokens,outputTokens,unsettled:attempts.filter(a=>!a.settled).length,reserved,elapsedMs:Math.round(performance.now()-start),attempts,chargeVerified:false};
  record({event:"end",status,unsettled:result.unsettled});writeJSON(join(dir,"result.json"),result);
  if(fx){assert.deepEqual(fx.issues,[]);assert.equal(fx.wire(),attempts.length,"physical attempt mismatch");}
  console.log(JSON.stringify({task:task.id,arm,control,status,requests:result.requests,toolCalls,unsettled:result.unsettled,blocked,verified:verification.map(v=>v.feedback.slice(0,6))}));
@@ -224,18 +237,19 @@ const root=process.argv[3]&&resolve(process.argv[3]);
 assert.ok(root,"usage: driver.mjs --offline NEW_RESULTS_DIRECTORY | --live NEW_RESULTS_DIRECTORY APPROVAL_JSON");
 let live=false,budget=FIXTURE,pilotKey;
 let continuation,segment;
-if(mode==="--continue"){
+if(mode==="--continue"||mode==="--breakers"){
  continuation=await import("./continuation.mjs");
- segment=continuation.plan();
+ const frozen=continuation.plan();
+ if(mode==="--continue")segment=frozen;
  const {GITHUB_SHA,GITHUB_REF,GITHUB_RUN_ATTEMPT,PILOT_APPROVAL}=process.env;
  assert.match(GITHUB_SHA??"",/^[a-f0-9]{40}$/);
  assert.equal(GITHUB_REF,"refs/heads/main");
  assert.equal(GITHUB_RUN_ATTEMPT,"1");
- assert.equal(PILOT_APPROVAL,"free-4-24-"+GITHUB_SHA);
+ assert.equal(PILOT_APPROVAL,(mode==="--breakers"?"free-breakers-v1-":"free-4-24-")+GITHUB_SHA);
  pilotKey=process.env.PILOT_NVIDIA_KEY;
  delete process.env.PILOT_NVIDIA_KEY;
  if(!pilotKey||!/^[!-~]{1,4096}$/.test(pilotKey))throw Error("hosted credential unavailable");
- live=true;budget=PROPOSED;
+ live=true;budget=mode==="--breakers"?BREAKERS:PROPOSED;
 }else if(mode==="--live"){
  // This is an operator gate, not an entitlement attestation or a secure authorisation token.
  const approval=JSON.parse(readFileSync(process.argv[4],"utf8"));
@@ -248,7 +262,9 @@ if(mode==="--continue"){
 const activeCohort=segment?{...cohort,order:segment.cells}:live?cohort:development;
 assert.equal(cohort.tasks.length,8);assert.equal(cohort.order.length,24);assert.equal(new Set(cohort.tasks.map(t=>t.id)).size,8);assert.equal(new Set(cohort.order.map(x=>x.join(":"))).size,24);for(const t of cohort.tasks)assert.deepEqual(cohort.order.filter(x=>x[0]===t.id).map(x=>x[1]).sort(),["A","B","C"]);
 mkdirSync(root,{mode:0o700});writeJSON(join(root,"manifest.json"),{cohort:activeCohort.version,mode:live?"live":"fixture",sourceHashes,model:MODEL,budget,order:activeCohort.order,...(segment?{prior:segment.prior,limits:segment.limits,revision:process.env.GITHUB_SHA}:{})});
+const cohortStart=performance.now();
 if(mode!=="--offline-regression")for(const [id,arm] of activeCohort.order){
+ if(mode==="--breakers"&&performance.now()-cohortStart>=300*60000){process.exitCode=2;break;}
  const task=activeCohort.tasks.find(t=>t.id===id);const result=await run(root,task,arm,{live,budget});
  if(!live){assert.equal(result.status,"complete");assert.equal(result.requests,arm==="A"?2:4);assert.equal(result.toolCalls,arm==="A"?1:3);assert.equal(result.inputTokens,23*result.requests);assert.equal(result.outputTokens,7*result.requests);if(arm!=="A"){assert.equal(result.verification.length,2);assert.ok(result.verification[0].feedback.startsWith("REJECT"));assert.ok(result.verification[1].feedback.startsWith("PASS"));}}
  // A live operational failure stops the remaining cohort; never retry or replace a cell.

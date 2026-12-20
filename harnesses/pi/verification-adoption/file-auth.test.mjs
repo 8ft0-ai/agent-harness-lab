@@ -13,6 +13,7 @@ try{
  const tasks=Array.from({length:8},(_,i)=>({id:"mock"+i,instruction:"Fixture only",data:[]}));
  const order=tasks.flatMap(t=>["A","B","C"].map(a=>[t.id,a]));
  copyFileSync(join(import.meta.dirname,"driver.mjs"),join(root,"driver.mjs"));
+copyFileSync(join(import.meta.dirname,"breakers.mjs"),join(root,"breakers.mjs"));
  writeFileSync(join(root,"cohort.json"),JSON.stringify({version:"mock",model,tasks,order}));
  writeFileSync(join(root,"development.json"),"{}");
  writeFileSync(join(root,"grade.mjs"),"");
