@@ -1,10 +1,10 @@
-// #6 offline planning only. No provider, credential input or dispatch API.
+// #6 continuation bounds and usage reconciliation.
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 
 const sources = {
-  "driver.mjs": "d753699c03630f527f80ee2915eb5533afac9bc5d687a6079b75da9cd3e7d165",
+  "driver.mjs": "25d8911ea87f6eaa775db695f20646dd79ff81d12a170d0cd08b8f7498eecdf2",
   "cohort.json": "6ae7e2f1f231fee3bd8f331fd36eeb145c831d799c455c60de4f05abd87a1155",
   "development.json": "13727a94d1230718d343a31b8c501fe6d0c664cb1f1dbcc9fe80a99f935a4770",
   "grade.mjs": "e19627ab2f4d61fca7cef78bbd9efd0162c0013baa507b7f0ea87a88e78bb2c2",
@@ -52,20 +52,29 @@ export function nextCell(history) {
   return cells[history.length] ?? null;
 }
 
-// Prospective usage comparison only. Preserve all other settlement checks.
+
 // Cache subcounts must be attested by the wire, never inferred from a gap.
-export function usageMatches(wire, pi) {
+export function cachePartition(wire) {
   const count = n => Number.isSafeInteger(n) && n >= 0;
-  if (!wire || !pi) return false;
+  if (!wire) return false;
   const details = wire.prompt_tokens_details;
   if (details !== undefined && (!details || typeof details !== "object" || Array.isArray(details))) return false;
   const reads = [details?.cached_tokens, wire.prompt_cache_hit_tokens, wire.cached_tokens]
     .filter(n => n !== undefined);
   const read = reads.length ? reads[0] : 0;
   const written = details?.cache_write_tokens === undefined ? 0 : details.cache_write_tokens;
+  if (![read,written].every(count) || !reads.every(n => n === read) ||
+      read + written > wire.prompt_tokens) return false;
+  return {read,written};
+}
+
+export function usageMatches(wire, pi) {
+  const cache = cachePartition(wire);
+  if (!cache || !pi) return false;
+  const {read,written} = cache;
+  const count = n => Number.isSafeInteger(n) && n >= 0;
   const {prompt_tokens: input, completion_tokens: output, total_tokens: total} = wire;
   return [input,output,total,read,written].every(count) &&
-    reads.every(n => n === read) && read + written <= input &&
     output <= 4096 && input + output === total &&
     pi.cacheRead === read && pi.cacheWrite === written &&
     pi.input === input - read - written && pi.output === output && pi.totalTokens === total;

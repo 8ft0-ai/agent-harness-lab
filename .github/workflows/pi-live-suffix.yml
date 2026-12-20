@@ -1,0 +1,78 @@
+name: Pi issue 6 manual continuation
+on:
+  workflow_dispatch:
+    inputs:
+      approval:
+        description: 'Confirm approved free Lightning account and sessions 4–24 with free-4-24-<full main SHA>'
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: pi-issue-6-suffix
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.repository == '8ft0-ai/agent-harness-lab' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Require explicit revision and credential availability
+        env:
+          APPROVAL: ${{ inputs.approval }}
+          PRESENT: ${{ secrets.PILOT_NVIDIA_KEY != '' }}
+        run: |
+          test "$APPROVAL" = "free-4-24-$GITHUB_SHA"
+          test "$PRESENT" = true
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: bash harnesses/pi/verification-adoption/hosted-prepare.sh
+  claim:
+    needs: preflight
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: write
+    steps:
+      - name: Create one permanent marker before inference, fail if already present
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --silent --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref=refs/tags/pi-issue-6-cells-4-24-claimed -f sha="$GITHUB_SHA"
+  pilot:
+    needs: claim
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: bash harnesses/pi/verification-adoption/hosted-prepare.sh
+      - name: Run once, suppress all raw output
+        env:
+          PILOT_APPROVAL: ${{ inputs.approval }}
+          PILOT_NVIDIA_KEY: ${{ secrets.PILOT_NVIDIA_KEY }}
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/private"
+          docker run --rm --read-only --user "$(id -u):$(id -g)" --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            -e HOME=/tmp -e PILOT_NVIDIA_KEY -e PILOT_APPROVAL -e GITHUB_SHA -e GITHUB_REF -e GITHUB_RUN_ATTEMPT \
+            -v "$RUNNER_TEMP/pi6:/pi:ro" -v "$RUNNER_TEMP/private:/private" -w /pi/verification-adoption \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            node driver.mjs --continue /private/results >/dev/null 2>&1
+      - name: Score offline and publish only aggregate statistics
+        if: success() || failure()
+        run: |
+          test -f "$RUNNER_TEMP/private/results/manifest.json"
+          docker run --rm --network none --read-only --user "$(id -u):$(id -g)" --cap-drop ALL \
+            --security-opt no-new-privileges -v "$RUNNER_TEMP/pi6:/pi:ro" \
+            -v "$RUNNER_TEMP/private:/private:ro" -w /pi/verification-adoption \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            node hosted-report.mjs /private/results 2>/dev/null
