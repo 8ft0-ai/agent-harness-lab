@@ -35,3 +35,8 @@ request to a fetch stub. A simulated HTTP 429 must stop the run with zero
 retries. The test scans captured output and generated regular files for the
 dummy token. It never runs a frozen task. The test provides no evidence of
 account access, free eligibility or production mount permissions.
+
+### Issue 6 continuation
+
+The original pilot stopped after three attempted cells. Do not restart it.
+See [the manual continuation](continuation.md) for the remaining 21 cells.

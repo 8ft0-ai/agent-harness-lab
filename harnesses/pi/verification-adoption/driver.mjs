@@ -173,6 +173,11 @@ async function run(root,task,arm,{live=false,budget,control=""}){
     const u=data.usage;
     if(!plain(u)||![u.prompt_tokens,u.completion_tokens,u.total_tokens].every(integer)||u.total_tokens!==u.prompt_tokens+u.completion_tokens||u.completion_tokens>active.reserved)reject("invalid_usage");
     const observed={input:u.prompt_tokens,output:u.completion_tokens,total:u.total_tokens};
+    if(continuation){
+     const cache=continuation.cachePartition(u);
+     if(!cache)reject("invalid_cache_usage");
+     Object.assign(observed,cache);
+    }
     if(active.usage&&!same(active.usage,observed))reject("usage_changed");
     if(u.cost!==undefined){if(u.cost!==0)reject("nonzero_or_unknown_charge");active.charge="provider_reported_zero";}
     active.usage=observed;record({event:"usage",index:active.index,usage:observed,model:active.reportedModel,responseId:active.responseId,charge:active.charge});
@@ -184,7 +189,11 @@ async function run(root,task,arm,{live=false,budget,control=""}){
    const m=e.message;stopReason=m.stopReason;
    if(active&&!active.settled){
     const u=active.usage;
-    const ok=!failed&&active.http===200&&active.reportedModel===MODEL&&active.responseId&&u&&m.model===MODEL&&m.provider==="nvidia"&&m.usage?.input===u.input&&m.usage?.output===u.output&&m.usage?.totalTokens===u.total&&!["error","aborted"].includes(m.stopReason);
+    const ok=!failed&&active.http===200&&active.reportedModel===MODEL&&active.responseId&&u&&m.model===MODEL&&m.provider==="nvidia"&&(
+     continuation ? continuation.usageMatches({prompt_tokens:u.input,completion_tokens:u.output,total_tokens:u.total,
+      prompt_tokens_details:{cached_tokens:u.read,cache_write_tokens:u.written}},m.usage)
+      : m.usage?.input===u.input&&m.usage?.output===u.output&&m.usage?.totalTokens===u.total
+    )&&!["error","aborted"].includes(m.stopReason);
     if(ok){active.settled=true;inputTokens+=u.input;outputTokens+=u.output;record({event:"settled",index:active.index,stopReason:m.stopReason});
      if(m.stopReason==="length"){budgetLimited=true;failed=true;}
     }
@@ -214,7 +223,20 @@ const mode=process.argv[2]??"--offline";
 const root=process.argv[3]&&resolve(process.argv[3]);
 assert.ok(root,"usage: driver.mjs --offline NEW_RESULTS_DIRECTORY | --live NEW_RESULTS_DIRECTORY APPROVAL_JSON");
 let live=false,budget=FIXTURE,pilotKey;
-if(mode==="--live"){
+let continuation,segment;
+if(mode==="--continue"){
+ continuation=await import("./continuation.mjs");
+ segment=continuation.plan();
+ const {GITHUB_SHA,GITHUB_REF,GITHUB_RUN_ATTEMPT,PILOT_APPROVAL}=process.env;
+ assert.match(GITHUB_SHA??"",/^[a-f0-9]{40}$/);
+ assert.equal(GITHUB_REF,"refs/heads/main");
+ assert.equal(GITHUB_RUN_ATTEMPT,"1");
+ assert.equal(PILOT_APPROVAL,"free-4-24-"+GITHUB_SHA);
+ pilotKey=process.env.PILOT_NVIDIA_KEY;
+ delete process.env.PILOT_NVIDIA_KEY;
+ if(!pilotKey||!/^[!-~]{1,4096}$/.test(pilotKey))throw Error("hosted credential unavailable");
+ live=true;budget=PROPOSED;
+}else if(mode==="--live"){
  // This is an operator gate, not an entitlement attestation or a secure authorisation token.
  const approval=JSON.parse(readFileSync(process.argv[4],"utf8"));
  assert.equal(approval.kind,"owner-approved-pi-verification-adoption/v1");assert.equal(approval.model,MODEL);assert.equal(approval.endpoint,ENDPOINT);
@@ -223,9 +245,9 @@ if(mode==="--live"){
  pilotKey=readPilotKey();
  live=true;budget=PROPOSED;
 }else assert.ok(["--offline","--offline-regression"].includes(mode),"unsupported mode");
-const activeCohort=live?cohort:development;
+const activeCohort=segment?{...cohort,order:segment.cells}:live?cohort:development;
 assert.equal(cohort.tasks.length,8);assert.equal(cohort.order.length,24);assert.equal(new Set(cohort.tasks.map(t=>t.id)).size,8);assert.equal(new Set(cohort.order.map(x=>x.join(":"))).size,24);for(const t of cohort.tasks)assert.deepEqual(cohort.order.filter(x=>x[0]===t.id).map(x=>x[1]).sort(),["A","B","C"]);
-mkdirSync(root,{mode:0o700});writeJSON(join(root,"manifest.json"),{cohort:activeCohort.version,mode:live?"live":"fixture",sourceHashes,model:MODEL,budget,order:activeCohort.order});
+mkdirSync(root,{mode:0o700});writeJSON(join(root,"manifest.json"),{cohort:activeCohort.version,mode:live?"live":"fixture",sourceHashes,model:MODEL,budget,order:activeCohort.order,...(segment?{prior:segment.prior,limits:segment.limits,revision:process.env.GITHUB_SHA}:{})});
 if(mode!=="--offline-regression")for(const [id,arm] of activeCohort.order){
  const task=activeCohort.tasks.find(t=>t.id===id);const result=await run(root,task,arm,{live,budget});
  if(!live){assert.equal(result.status,"complete");assert.equal(result.requests,arm==="A"?2:4);assert.equal(result.toolCalls,arm==="A"?1:3);assert.equal(result.inputTokens,23*result.requests);assert.equal(result.outputTokens,7*result.requests);if(arm!=="A"){assert.equal(result.verification.length,2);assert.ok(result.verification[0].feedback.startsWith("REJECT"));assert.ok(result.verification[1].feedback.startsWith("PASS"));}}
