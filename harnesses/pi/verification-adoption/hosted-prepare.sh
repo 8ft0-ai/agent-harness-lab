@@ -5,6 +5,8 @@ image=node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cff
 root="$RUNNER_TEMP/pi6"
 mkdir "$root"
 cp harnesses/pi/npm/package*.json "$root/"
+mkdir "$root/npm"
+ln -s ../package-lock.json "$root/npm/package-lock.json"
 cp -r harnesses/pi/verification-adoption "$root/"
 docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
   -v "$root:/pi" -w /pi "$image" bash -euc '
