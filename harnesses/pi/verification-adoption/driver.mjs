@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {createServer} from "node:http";
-import {openSync,writeSync,fsyncSync,closeSync,mkdirSync,writeFileSync,readFileSync,renameSync} from "node:fs";
-import {join,resolve} from "node:path";
+import {constants,fstatSync,readSync,openSync,writeSync,fsyncSync,closeSync,mkdirSync,writeFileSync,readFileSync,renameSync} from "node:fs";
+import {isAbsolute,join,resolve} from "node:path";
 import {performance} from "node:perf_hooks";
 import {createAgentSession,DefaultResourceLoader,ModelRuntime,SessionManager,SettingsManager} from "@earendil-works/pi-coding-agent";
 import {Type} from "typebox";
@@ -24,6 +24,30 @@ const integer=x=>Number.isSafeInteger(x)&&x>=0;
 const exactKeys=(x,keys)=>plain(x)&&Object.keys(x).sort().join(",")===keys.slice().sort().join(",");
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const writeJSON=(path,data)=>{const tmp=path+".tmp";const fd=openSync(tmp,"wx",0o600);try{writeSync(fd,JSON.stringify(data,null,2)+"\n");fsyncSync(fd);}finally{closeSync(fd);}renameSync(tmp,path);};
+// Resolve once after approval, before creating any experiment state.
+function readPilotKey(){
+ const path=process.env.NVIDIA_API_KEY_FILE;
+ const bytes=Buffer.alloc(4097);
+ let fd;
+ try{
+  if("NVIDIA_API_KEY" in process.env||!path||!isAbsolute(path))throw Error();
+  fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  const stat=fstatSync(fd);
+  if(!stat.isFile()||stat.uid!==process.getuid()||(stat.mode&0o077)!==0||
+     stat.size<1||stat.size>=bytes.length)throw Error();
+  const n=readSync(fd,bytes,0,bytes.length,0);
+  if(n!==stat.size)throw Error();
+  const value=bytes.toString("latin1",0,n).replace(/\r?\n$/,"");
+  if(!/^[!-~]+$/.test(value))throw Error();
+  return value;
+ }catch{
+  throw Error("private NVIDIA credential file required");
+ }finally{
+  bytes.fill(0);
+  if(fd!==undefined)closeSync(fd);
+ }
+}
+
 function verify(task,text){
  if(typeof text!=="string"||text.length>4096)return "REJECT: candidate size or format";
  if(!/^\s*\{\s*"values"\s*:\s*\[[^\[\]{}]*\]\s*\}\s*$/.test(text))return "REJECT: required single values object";
@@ -89,12 +113,13 @@ async function run(root,task,arm,{live=false,budget,control=""}){
  let finalText=null,inputTokens=0,outputTokens=0;
  try{
   let endpoint=ENDPOINT,apiKey;
-  if(live){apiKey=process.env.NVIDIA_API_KEY;if(!apiKey)throw Error("host-local NVIDIA key unavailable");}
+  if(live){apiKey=pilotKey;}
   else{fx=fixture(task,arm,control);server=fx.server;await new Promise((ok,fail)=>{server.once("error",fail);server.listen(0,"127.0.0.1",ok);});endpoint="http://127.0.0.1:"+server.address().port+"/v1/chat/completions";apiKey="synthetic-only";}
   const baseUrl=endpoint.slice(0,-"/chat/completions".length),modelsPath=join(agentDir,"models.json");
-  // The live key stays in process memory/environment, never the profile or journal.
+  // The live key stays in process memory, never the profile or journal.
   writeJSON(modelsPath,{providers:{nvidia:{baseUrl,api:"openai-completions",...(live?{}:{apiKey:"synthetic-only"}),models:[{id:MODEL,name:"Lightning",reasoning:false,input:["text"],contextWindow:32768,maxTokens:budget.outputPerRequest,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]}}});
   const runtime=await ModelRuntime.create({modelsPath,authPath:join(agentDir,"auth.json"),allowModelNetwork:false,refreshOnCreate:false});
+  if(live)await runtime.setRuntimeApiKey("nvidia",apiKey);
   const model=runtime.getModel("nvidia",MODEL);assert.equal(model?.id,MODEL);assert.equal(model?.baseUrl,baseUrl);
   const settingsManager=SettingsManager.inMemory({retry:{enabled:false,maxRetries:0,provider:{maxRetries:0,timeoutMs:budget.requestTimeoutMs}},compaction:{enabled:false}});
   const resourceLoader=new DefaultResourceLoader({cwd,agentDir,settingsManager,noSkills:true,noContextFiles:true,noPromptTemplates:true,disabledBuiltinExtensions:["mcp","codemode","tool_search"],extensionFactories:arm!=="A"?[pi=>{
@@ -188,14 +213,14 @@ async function run(root,task,arm,{live=false,budget,control=""}){
 const mode=process.argv[2]??"--offline";
 const root=process.argv[3]&&resolve(process.argv[3]);
 assert.ok(root,"usage: driver.mjs --offline NEW_RESULTS_DIRECTORY | --live NEW_RESULTS_DIRECTORY APPROVAL_JSON");
-let live=false,budget=FIXTURE;
+let live=false,budget=FIXTURE,pilotKey;
 if(mode==="--live"){
  // This is an operator gate, not an entitlement attestation or a secure authorisation token.
  const approval=JSON.parse(readFileSync(process.argv[4],"utf8"));
  assert.equal(approval.kind,"owner-approved-pi-verification-adoption/v1");assert.equal(approval.model,MODEL);assert.equal(approval.endpoint,ENDPOINT);
  assert.equal(approval.expenditureAUD,0);assert.equal(approval.freeEndpointConfirmed,true);
  assert.deepEqual(approval.sourceHashes,sourceHashes);assert.deepEqual(approval.budget,PROPOSED);assert.equal(approval.sessions,24);assert.equal(approval.aggregateRequests,144);assert.equal(approval.aggregateReservedOutput,589824);assert.equal(approval.aggregateSessionMs,7200000);
- assert.ok(process.env.NVIDIA_API_KEY,"host-local key required");
+ pilotKey=readPilotKey();
  live=true;budget=PROPOSED;
 }else assert.ok(["--offline","--offline-regression"].includes(mode),"unsupported mode");
 const activeCohort=live?cohort:development;
