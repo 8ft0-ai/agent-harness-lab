@@ -7,7 +7,7 @@ review its immutable SHA, entry point, limits, output fields, destination and
 unique claim together in a launcher change. Use Nexus for workloads requiring
 local infrastructure or persistent private data.
 
-## Pi verification adoption, issue #6
+## Historical pilot, issue #6 (closed to execution)
 
 The pinned [PR #22 revision](https://github.com/8ft0-ai/agent-harness-lab/pull/22)
 is `b8d415280bfc5901d53b536e2a6c6461b06338af`. Preserve the three previous
@@ -28,3 +28,13 @@ Lightning route. This launcher supersedes the draft workflow in #22.
    disposable runner retains no raw results after teardown. A failed or
    cancelled run can lose evidence. Inspect the run and tag if a receipt is
    absent. Keep the tag even after failure. Never retry or replace a cell.
+
+## Active entry — circuit breakers v1
+
+The pilot above finished and its claim stays consumed. The current launcher
+selects only `pi-6-breakers-v1`. This separate 24-session study uses the same
+approved A$0 route. Rehearse with empty approval. Use `free-breakers-v1-`
+followed by the full pinned experiment SHA for the authorised launch only.
+Keep `pi-issue-6-breakers-v1-claimed` permanently. The offline grader publishes
+only numeric outcome and usage fields per session on issue #6. See the
+[protocol and receipt schema](https://github.com/8ft0-ai/agent-harness-lab/blob/fc7f634751326e5174b76c378828302f75b06bf7/harnesses/pi/verification-adoption/breaker-study.md).

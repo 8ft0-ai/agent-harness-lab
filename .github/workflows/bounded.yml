@@ -6,18 +6,18 @@ on:
     inputs:
       experiment:
         type: choice
-        options: [pi-6-sessions-4-24]
+        options: [pi-6-breakers-v1]
         required: true
         description: Reviewed experiment
       approval:
-        description: 'Leave empty for rehearsal. For A$0 Lightning enter free-4-24-<full experiment SHA>'
+        description: 'Leave empty for rehearsal. For A$0 Lightning enter free-breakers-v1-<full experiment SHA>'
         type: string
         required: false
 
 permissions: {}
 env:
   # Trusted registry. A dispatch input must never determine the checkout ref.
-  EXPERIMENT_SHA: b8d415280bfc5901d53b536e2a6c6461b06338af
+  EXPERIMENT_SHA: fc7f634751326e5174b76c378828302f75b06bf7
   IMAGE: node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
 
 jobs:
@@ -52,17 +52,17 @@ jobs:
           PRESENT: ${{ secrets.NVIDIA_API_KEY != '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$EXPERIMENT" = pi-6-sessions-4-24
-          test "$APPROVAL" = "free-4-24-$EXPERIMENT_SHA"
+          test "$EXPERIMENT" = pi-6-breakers-v1
+          test "$APPROVAL" = "free-breakers-v1-$EXPERIMENT_SHA"
           test "$PRESENT" = true
           gh api --silent --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
-            -f ref=refs/tags/pi-issue-6-cells-4-24-claimed -f sha="$EXPERIMENT_SHA"
+            -f ref=refs/tags/pi-issue-6-breakers-v1-claimed -f sha="$EXPERIMENT_SHA"
 
   execute:
     needs: claim
     if: github.run_attempt == '1' && needs.claim.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 355
     permissions:
       contents: read
     outputs:
@@ -75,7 +75,7 @@ jobs:
       - run: |
           test "$(git rev-parse HEAD)" = "$EXPERIMENT_SHA"
           bash harnesses/pi/verification-adoption/hosted-prepare.sh
-      - name: Run the pinned continuation once
+      - name: Run the pinned follow-up once
         env:
           PILOT_NVIDIA_KEY: ${{ secrets.NVIDIA_API_KEY }}
           PILOT_APPROVAL: ${{ inputs.approval }}
@@ -86,8 +86,8 @@ jobs:
             -e HOME=/tmp -e PILOT_NVIDIA_KEY -e PILOT_APPROVAL -e GITHUB_SHA="$EXPERIMENT_SHA" \
             -e GITHUB_REF -e GITHUB_RUN_ATTEMPT -v "$RUNNER_TEMP/pi6:/pi:ro" \
             -v "$RUNNER_TEMP/private:/private" -w /pi/verification-adoption "$IMAGE" \
-            node driver.mjs --continue /private/results >/dev/null 2>&1
-      - name: Score without network and retain aggregate counts even on a stop
+            node driver.mjs --breakers /private/results >/dev/null 2>&1
+      - name: Score without network and retain numeric per-session records even on a stop
         id: score
         if: success() || failure()
         run: |
@@ -96,22 +96,21 @@ jobs:
           docker run --rm --network none --read-only --user "$(id -u):$(id -g)" --cap-drop ALL \
             --security-opt no-new-privileges -v "$RUNNER_TEMP/pi6:/pi:ro" \
             -v "$RUNNER_TEMP/private:/private:ro" -w /pi/verification-adoption "$IMAGE" \
-            node hosted-report.mjs /private/results >"$RUNNER_TEMP/private/report" 2>/dev/null || status=$?
+            node breaker-report.mjs /private/results >"$RUNNER_TEMP/private/report" 2>/dev/null || status=$?
           python3 -I - "$RUNNER_TEMP/private/report" <<'PY'
           import json, os, sys
           with open(sys.argv[1]) as f:
               report = json.load(f)
-          keys = 'complete limited unsettled interrupted unrun requests reserved elapsedMs'.split()
-          counts = {k: report[k] for k in keys}
-          for arm, row in zip('ABC', report['arms'], strict=True):
-              if row['arm'] != arm:
+          if type(report) is not list or len(report) != 24:
+              sys.exit(1)
+          for i, row in enumerate(report, 1):
+              if type(row) is not list or len(row) != 18 or row[0] != i:
                   sys.exit(1)
-              for key in ('correct', 'adopted', 'rejectedThenCorrect'):
-                  counts[arm + '_' + key] = row[key]
-          if any(type(n) is not int or not 0 <= n <= 7200000 for n in counts.values()):
-              sys.exit(1)
-          if sum(counts[k] for k in keys[:5]) != 21:
-              sys.exit(1)
+              if any(type(n) is not int or not 0 <= n <= 100000000 for n in row):
+                  sys.exit(1)
+              if row[1] > 4 or row[2] > 1 or row[3] > 9 or row[4] > 30 or row[11] > 32768:
+                  sys.exit(1)
+          counts = report
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               print('counts=' + json.dumps(counts), file=out)
           PY
@@ -134,8 +133,10 @@ jobs:
           COUNTS: ${{ needs.execute.outputs.counts }}
         run: |
           {
-            echo "Pi sessions 4–24, [run $GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) finished with status $RESULT."
+            echo "Pi circuit breakers v1, sessions 1–24, [run $GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) finished with status $RESULT."
             echo "Launcher $GITHUB_SHA ran against experiment $EXPERIMENT_SHA. The claim remains consumed."
+            echo
+            echo "[Receipt schema](https://github.com/$GITHUB_REPOSITORY/blob/$EXPERIMENT_SHA/harnesses/pi/verification-adoption/breaker-study.md)"
             echo
             echo "    ${COUNTS:-No verified counts available. Treat the run as interrupted.}"
           } > "$RUNNER_TEMP/receipt"
