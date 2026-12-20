@@ -21,7 +21,7 @@ jobs:
       - name: Require explicit revision and credential availability
         env:
           APPROVAL: ${{ inputs.approval }}
-          PRESENT: ${{ secrets.PILOT_NVIDIA_KEY != '' }}
+          PRESENT: ${{ secrets.NVIDIA_API_KEY != '' }}
         run: |
           test "$APPROVAL" = "free-4-24-$GITHUB_SHA"
           test "$PRESENT" = true
@@ -58,7 +58,7 @@ jobs:
       - name: Run once, suppress all raw output
         env:
           PILOT_APPROVAL: ${{ inputs.approval }}
-          PILOT_NVIDIA_KEY: ${{ secrets.PILOT_NVIDIA_KEY }}
+          PILOT_NVIDIA_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
           mkdir -m 700 "$RUNNER_TEMP/private"
           docker run --rm --read-only --user "$(id -u):$(id -g)" --cap-drop ALL \

@@ -30,7 +30,7 @@ Conflicting usage chunks stop the run. The original mismatch remains unexplained
 
 After review and inclusion on main, a trusted maintainer can use **Pi issue 6
 manual continuation** on main. It requires an approved free Lightning account
-available through the Actions secret `PILOT_NVIDIA_KEY`. Do not move the Nexus
+available through the Actions secret `NVIDIA_API_KEY`. Do not move the Nexus
 key. Keep secrets unavailable to untrusted code. The manual input
 `free-4-24-<full main SHA>` confirms that revision, the A$0 route and the
 limits above. A missing secret or failed preflight stops before the claim.
