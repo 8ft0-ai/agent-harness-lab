@@ -1,5 +1,6 @@
 # Agent Harness Lab — repository instructions
 
+- Default bounded experiments to standard GitHub-hosted Linux runners. Follow the [execution policy](README.md#where-experiments-run). For local execution, record the specific persistence, privacy or infrastructure requirement in the governing issue.
 - Deliver the smallest credible, reproducible experiment; avoid speculative shared frameworks.
 - Preserve independently executable harness modules and pin upstream versions when qualifying them.
 - Treat model/provider support, session portability and recovery as hypotheses until verified.
