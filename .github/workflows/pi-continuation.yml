@@ -1,0 +1,26 @@
+name: Pi continuation rehearsal
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/pi-continuation.yml'
+      - 'harnesses/pi/verification-adoption/**'
+      - 'harnesses/pi/npm/package-lock.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify frozen sources, synthetic history and usage reconciliation
+        run: |
+          docker run --rm --network none --read-only --user node --cap-drop ALL \
+            --security-opt no-new-privileges --memory 512m --pids-limit 64 \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/harnesses/pi,target=/pi,readonly" \
+            node@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+            node /pi/verification-adoption/continuation.test.mjs
