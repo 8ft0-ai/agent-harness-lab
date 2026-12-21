@@ -177,6 +177,19 @@ def qualify_hidden_edit(runtime, head, scratch):
                            "--offline"], capture_output=True, text=True, timeout=15)
     assert proc.returncode == 3 and "committed blob" in proc.stderr and not list(state.iterdir())
 
+    for item in (p, sums):
+        source = subprocess.check_output(["git", "-C", str(checkout), "cat-file", "blob", f"{head}:{item}"])
+        (checkout / item).write_bytes(source)
+    grader = parent / "grade.py"
+    subprocess.run(["git", "-C", str(checkout), "update-index", "--assume-unchanged", str(grader)], check=True)
+    (checkout / grader).write_text('raise SystemExit("hidden grader must not execute")\n')
+    assert not subprocess.check_output(["git", "-C", str(checkout), "status", "--porcelain"])
+    proc = subprocess.run([sys.executable, "-B", str(checkout / parent / "campaign.py"),
+                           "--runtime", str(runtime), "--state", str(state), "--expected-head", head,
+                           "--offline"], capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 3 and "committed blob" in proc.stderr and "grade.py" in proc.stderr
+    assert "hidden grader must not execute" not in proc.stderr and not list(state.iterdir())
+
 
 def main():
     p = argparse.ArgumentParser()

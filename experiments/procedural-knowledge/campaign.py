@@ -10,8 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
-
-import grade
+from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -86,14 +85,19 @@ def source_bound(head):
     # Check actual execution/governance bytes against the named immutable commit
     # before consuming a worktree manifest or claiming a launch.
     paths = [HERE / n for n in SOURCE_PATHS] + [REPO / n for n in GOVERNING_PATHS]
+    grader = None
     for p in paths:
         relative = p.relative_to(REPO).as_posix()
         blob = subprocess.check_output(["git", "-C", str(REPO), "cat-file", "blob", f"{head}:{relative}"])
         if p.resolve() != p or not p.is_file() or p.read_bytes() != blob:
             raise ValueError(f"worktree bytes differ from committed blob: {relative}")
+        if p == HERE / "grade.py":
+            grader = blob
     for name in ("freeze.sha256", "campaign-freeze.sha256"):
         subprocess.run(["sha256sum", "--check", "--status", str(HERE / name)], cwd=REPO, check=True)
-    return {name: sha(HERE / name) for name in ("freeze.sha256", "campaign-freeze.sha256", "manifest.json")}
+    if grader is None:
+        raise ValueError("missing committed grader")
+    return {name: sha(HERE / name) for name in ("freeze.sha256", "campaign-freeze.sha256", "manifest.json")}, grader
 
 
 def runtime_path(raw):
@@ -250,7 +254,13 @@ def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout):
 
 
 def execute(args):
-    bind_hashes = source_bound(args.expected_head)
+    global grade
+    bind_hashes, trusted_grader = source_bound(args.expected_head)
+    # Load the validated committed Python source, not a module resolved via
+    # mutable import state or an ignored __pycache__.
+    grade = ModuleType("campaign_grader")
+    grade.__file__ = str(HERE / "grade.py")
+    exec(compile(trusted_grader, grade.__file__, "exec"), grade.__dict__)
     runtime, node = runtime_path(args.runtime)
     manifest = grade.load_json(HERE / "manifest.json")
     if manifest["status"] != "HOLD_NOT_AUTHORISED" or manifest["provider"]["expenditure_aud"] != 0 \
