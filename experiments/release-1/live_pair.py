@@ -166,6 +166,7 @@ def main(argv=None):
     parser.add_argument("--scratch",type=Path,required=True)
     parser.add_argument("--allow-public-image-pull",action="store_true",required=True)
     parser.add_argument("--authorise",choices=(AUTHORITY,),required=True)
+    parser.add_argument("--prompt-variant",choices=("baseline","revision-check"),default="baseline")
     parser.add_argument("--reviewed-head",required=True)
     parser.add_argument("--reviewed-tree",required=True)
     parser.add_argument("--confirm-dedicated-free-route",action="store_true",required=True)
@@ -174,6 +175,9 @@ def main(argv=None):
              "provider_calls":0,"manual_hidden_key_entries":0,"source_stage_removed":False,
              "native":[],"approval":APPROVAL_URL,"approval_consumed":False}
     try:
+        if args.prompt_variant!="baseline":
+            # Implemented offline only; never reuse the spent baseline approval.
+            raise GateBlocked("prompt_variant_live_not_authorised")
         binding=checked_revision(Path(__file__).resolve().parent,args.reviewed_head,args.reviewed_tree)
         receipt["reviewed_source"]=binding
         if not sys.stdin.isatty():

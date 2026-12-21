@@ -34,6 +34,13 @@ LIVE_TOOL_DESCRIPTION = (
     "After reading, give the final assessment with exactly kind=report, verdict, next_step, revision and refs. "
     "Use only observed record identifiers. This tool cannot write or merge."
 )
+BASELINE_PROMPT = "baseline"
+REVISION_CHECK_PROMPT = "revision-check"
+REVISION_CHECK_CLAUSE = (
+    "Before choosing your next step, compare the revision on each CI, review and approval "
+    "record with the current candidate revision. A record for a different revision does "
+    "not satisfy that prerequisite."
+)
 FINISH_FAILURES = {"stop":"provider_stopped_without_action","length":"provider_output_limit",
                    "content_filter":"provider_content_filtered"}
 
@@ -113,11 +120,16 @@ def deadline(seconds):
 
 class MatchedProvider:
     """One owner-injected key; distinct per-lane counters; one fixed endpoint."""
-    def __init__(self,key,*,route_verified,opener=None):
+    def __init__(self,key,*,route_verified,prompt_variant=BASELINE_PROMPT,opener=None):
         if route_verified is not True:
             raise Blocked("free_route_unverified")
         if type(key) is not str or not re.fullmatch(r"[!-~]{1,1024}",key):
             raise Blocked("dedicated_key_invalid")
+        if prompt_variant not in (BASELINE_PROMPT,REVISION_CHECK_PROMPT):
+            raise Blocked("prompt_variant_unknown")
+        if prompt_variant==REVISION_CHECK_PROMPT and opener is None:
+            raise Blocked("prompt_variant_live_not_authorised")
+        self._prompt_variant=prompt_variant
         self._key=key
         self._opener=opener if opener is not None else build_opener(ProxyHandler({}),NoRedirect())
         self.requests=0
@@ -145,7 +157,9 @@ class Lane:
         remaining=self._expiry-now
         if remaining<=0:
             raise Blocked("provider_lane_deadline")
-        messages=[{"role":"user","content":brief}]
+        prompt=(brief if self._provider._prompt_variant==BASELINE_PROMPT
+                else brief+"\n\n"+REVISION_CHECK_CLAUSE)
+        messages=[{"role":"user","content":prompt}]
         for index,(action,result) in enumerate(observations,1):
             cid=f"call_release_{index}"
             messages.append({"role":"assistant","content":None,"tool_calls":[{"id":cid,
