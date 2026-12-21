@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import getpass
 import importlib
 import json
 import os
@@ -13,14 +12,17 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import warnings
 
 AUTHORITY = "7906421418"
 APPROVAL_URL = "https://github.com/8ft0-ai/agent-harness-lab/issues/27#issuecomment-7906421418"
+APPROVAL_OWNER = "jan"  # Same Nexus principal as the original one-use approval.
 APPROVAL_STORE = ".harness-lab-release-1"
 HEX_REVISION = re.compile(r"[0-9a-f]{40}")
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-SCHEMA = "harness-lab-release-1-matched-live-v1"
+SCHEMA = "harness-lab-release-1-matched-live-v2"
+CREDENTIAL_ID = "harness-lab-release-1-nvidia"
+MAX_CREDENTIAL_BYTES = 512
+MAX_ENCRYPTED_BYTES = 16384
 STOP_PAIR = {
     "provider_rate_limited", "provider_http_rejected", "provider_transport_rejected",
     "provider_model_mismatch", "reflected_credential", "provider_deadline_unavailable",
@@ -105,19 +107,54 @@ def consume_approval(home, binding, *, uid):
                 os.close(fd)
 
 
-def one_key():
-    from qualify import Blocked
-    if not sys.stdin.isatty():
-        raise Blocked("owner_terminal_required")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error",getpass.GetPassWarning)
-        try:
-            return getpass.getpass("Dedicated free NVIDIA test key (hidden; one pair): ")
-        except (getpass.GetPassWarning,EOFError,OSError):
-            raise Blocked("hidden_key_input_unavailable") from None
+def open_credential(home,uid):
+    """Pin the app-specific ciphertext in the owner's existing host-local store."""
+    fd=None
+    try:
+        directory=home/".config"/"credstore.encrypted"
+        if directory.resolve(strict=True)!=directory:
+            raise GateBlocked("dedicated_credential_unsafe")
+        for parent in (home,home/".config",directory):
+            info=parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid!=uid or info.st_mode & 0o022:
+                raise GateBlocked("dedicated_credential_unsafe")
+        fd=os.open(directory/(CREDENTIAL_ID+".cred"),
+                   os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        info=os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=uid or info.st_nlink!=1
+            or stat.S_IMODE(info.st_mode) not in (0o400,0o600)
+            or not 1<=info.st_size<=MAX_ENCRYPTED_BYTES):
+            raise GateBlocked("dedicated_credential_unsafe")
+        return os.fdopen(fd,"rb",closefd=True)
+    except OSError:
+        if fd is not None:
+            os.close(fd)
+        raise GateBlocked("dedicated_credential_unavailable") from None
+    except GateBlocked:
+        if fd is not None:
+            os.close(fd)
+        raise
 
 
-def run(args,receipt):
+def read_credential(handle):
+    try:
+        ciphertext=handle.read(MAX_ENCRYPTED_BYTES+1)
+        if not 1<=len(ciphertext)<=MAX_ENCRYPTED_BYTES:
+            raise GateBlocked("dedicated_credential_unsafe")
+        result=subprocess.run(
+            ("/usr/bin/systemd-creds","decrypt","--user",f"--name={CREDENTIAL_ID}","-","-"),
+            input=ciphertext,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+            check=True,timeout=5,env={"PATH":"/usr/bin:/bin"},
+        )
+        value=result.stdout
+        if len(value)<=MAX_CREDENTIAL_BYTES and re.fullmatch(rb"nvapi-[A-Za-z0-9_-]{8,255}\n?",value):
+            return value.rstrip(b"\n").decode("ascii")
+    except (OSError,subprocess.SubprocessError):
+        raise GateBlocked("dedicated_credential_unavailable") from None
+    raise GateBlocked("dedicated_credential_invalid")
+
+
+def run(args,receipt,credential):
     from live_provider import (
         ENDPOINT, MODEL, MAX_LANE_REQUESTS, MAX_OUTPUT_TOKENS, MAX_PAIR_REQUESTS, MatchedProvider
     )
@@ -144,8 +181,9 @@ def run(args,receipt):
             scratch=args.scratch.absolute()
             if any(scratch.iterdir()):
                 raise Blocked("scratch_parent_not_empty")
-            provider=MatchedProvider(one_key(),route_verified=args.confirm_dedicated_free_route)
-            receipt["manual_hidden_key_entries"]=1
+            with credential:
+                provider=MatchedProvider(read_credential(credential),route_verified=args.confirm_dedicated_free_route)
+            receipt["dedicated_runtime_credential_used"]=True
             for harness in HARNESSES:
                 result=qualify_native(prep,oracle,scratch,harness,planner=provider.lane(harness))
                 if (result.get("status")=="verified"
@@ -171,29 +209,29 @@ def main(argv=None):
     parser.add_argument("--confirm-dedicated-free-route",action="store_true",required=True)
     args=parser.parse_args(argv)
     receipt={"schema":SCHEMA,"fallback":False,"billing":"not_independently_verified",
-             "provider_calls":0,"manual_hidden_key_entries":0,"source_stage_removed":False,
+             "provider_calls":0,"dedicated_runtime_credential_used":False,"source_stage_removed":False,
              "native":[],"approval":APPROVAL_URL,"approval_consumed":False}
     try:
         binding=checked_revision(Path(__file__).resolve().parent,args.reviewed_head,args.reviewed_tree)
         receipt["reviewed_source"]=binding
-        if not sys.stdin.isatty():
-            raise GateBlocked("owner_terminal_required")
         uid=os.getuid()
-        if os.geteuid()!=uid or uid==0:
+        if os.geteuid()!=uid or uid==0 or pwd.getpwnam(APPROVAL_OWNER).pw_uid!=uid:
             raise GateBlocked("approval_store_unsafe")
-        consume_approval(Path(pwd.getpwuid(uid).pw_dir),binding,uid=uid)
-        receipt["approval_consumed"]=True
-        # Only load application code after binding its reviewed bytes.
-        source=str(Path(__file__).resolve().parent)
-        sys.path.insert(0,source)
-        try:
-            from qualify import Blocked
+        home=Path(pwd.getpwuid(uid).pw_dir)
+        with open_credential(home,uid) as credential:
+            consume_approval(home,binding,uid=uid)
+            receipt["approval_consumed"]=True
+            # Only load application code after binding its reviewed bytes.
+            source=str(Path(__file__).resolve().parent)
+            sys.path.insert(0,source)
             try:
-                run(args,receipt)
-            except Blocked as exc:
-                receipt["reason"]=str(exc)
-        finally:
-            sys.path.remove(source)
+                from qualify import Blocked
+                try:
+                    run(args,receipt,credential)
+                except Blocked as exc:
+                    receipt["reason"]=str(exc)
+            finally:
+                sys.path.remove(source)
     except GateBlocked as exc:
         receipt["reason"]=str(exc)
     except (OSError,ValueError,TypeError,ImportError,KeyError,IndexError,subprocess.SubprocessError):
