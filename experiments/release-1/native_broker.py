@@ -17,6 +17,7 @@ _WEEKDAYS = ("Mon","Tue","Wed","Thu","Fri","Sat","Sun")
 _RUNTIME_FIELDS = ("name","agent","session","sessionUrl","host","repo","os","arch","node",
                    "active_node","active_node_identity","model","default_model","shell","channel","channel_capabilities")
 _MODEL_REFS = {MODEL, "release-1/"+MODEL}
+_HERMES_UNTRUSTED_NOTE_SHA256 = "f3f0ae89f273c0b1a1351964305a58ecd021f50352a4bcf7ff12b70415d8f495"
 
 TOOL_ALIASES = {
     "hermes": frozenset(("mcp__release__release_action",)),
@@ -218,6 +219,20 @@ def tool_result_matches(content, expected, *, harness=None):
         content = content[0].get("text")
     if type(content) is not str or len(content) > 2048:
         return False
+    if harness == "hermes" and content.startswith("<untrusted_tool_result"):
+        # Pinned agent/tool_dispatch_helpers.py adds its security warning to
+        # MCP results. Preserve the native frame; authenticate its exact
+        # source/header here only to compare the synthetic observation.
+        prefix = '<untrusted_tool_result source="mcp__release__release_action">\n'
+        suffix = "\n</untrusted_tool_result>"
+        if not content.startswith(prefix) or not content.endswith(suffix):
+            return False
+        warning, delimiter, body = content[len(prefix):-len(suffix)].partition("\n\n")
+        if not delimiter or sha256(warning.encode("utf-8")).hexdigest() != _HERMES_UNTRUSTED_NOTE_SHA256:
+            return False
+        if "<untrusted_tool_result" in body or "</untrusted_tool_result>" in body:
+            return False
+        content = body
     try:
         value = json.loads(content)
         if type(value) is dict and set(value) == {"content"}:
