@@ -124,7 +124,7 @@ def observed_result(harness,messages,expected_id,tool,action,expected):
     if len(matching)!=1:
         raise Blocked("native_observation_id_ambiguous")
     content=matching[0].get("content")
-    if not tool_result_matches(content,expected):
+    if not tool_result_matches(content,expected,harness=harness):
         raise Blocked("native_observation_content_mismatch")
 
 
@@ -211,7 +211,7 @@ class NativeBroker:
                 "action_sequence_sha256":self.turn.action_digest()}
 
 
-def tool_result_matches(content, expected):
+def tool_result_matches(content, expected, *, harness=None):
     if type(content) is list:
         if len(content) != 1 or type(content[0]) is not dict or content[0].get("type") != "text":
             return False
@@ -228,6 +228,13 @@ def tool_result_matches(content, expected):
             if set(block) != {"type", "text"} or block.get("type") != "text" or type(block.get("text")) is not str:
                 return False
             value = json.loads(block["text"])
+        if harness == "hermes" and type(value) is dict and set(value) == {"result"}:
+            # The pinned Hermes MCP renderer emits the single TextContent
+            # block as {"result": <the JSON text>}; validate its exact value.
+            inner = value["result"]
+            if type(inner) is not str or len(inner) > 2048:
+                return False
+            value = json.loads(inner)
         # Serialise to prevent Python's Boolean/int equality admitting a mismatch.
         return json.dumps(value, sort_keys=True) == json.dumps(expected, sort_keys=True)
     except (ValueError, RecursionError):

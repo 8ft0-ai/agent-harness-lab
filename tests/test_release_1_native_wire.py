@@ -173,3 +173,12 @@ class NativeWireTests(unittest.TestCase):
             broker.observed_result("openclaw",[alias,dict(received,content="prefix "+json.dumps(result))],*args)
         with self.assertRaisesRegex(reference.Blocked,"^native_observation_tool_role_missing$"):
             broker.observed_result("openclaw",[alias],*args)
+
+    def test_hermes_pinned_mcp_result_envelope_keeps_exact_tool_observation(self):
+        record={"ref":"observed","revision":"demo-head"}
+        wrapped=json.dumps({"result":json.dumps(record)})
+        self.assertTrue(broker.tool_result_matches(wrapped,record,harness="hermes"))
+        self.assertFalse(broker.tool_result_matches(wrapped,record,harness="openclaw"))
+        self.assertFalse(broker.tool_result_matches(json.dumps({"result":record}),record,harness="hermes"))
+        self.assertFalse(broker.tool_result_matches(json.dumps({"result":json.dumps(record),"extra":0}),
+                                                   record,harness="hermes"))
