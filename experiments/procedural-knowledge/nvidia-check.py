@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
+NETLESS = ["bwrap", "--unshare-net", "--die-with-parent", "--bind", "/", "/", "--"]
 
 
 def load(p):
@@ -154,7 +155,7 @@ def main():
     os.umask(0o077)
     with TemporaryDirectory(prefix="pi32-nvidia-check-") as tmp:
         scratch = Path(tmp).resolve()
-        common = [sys.executable, "-B", str(HERE / "campaign.py"), "--runtime", a.runtime,
+        common = [*NETLESS, sys.executable, "-B", str(HERE / "campaign.py"), "--runtime", a.runtime,
                   "--state", str(scratch), "--expected-head", a.expected_head]
         approval_tests(common, scratch, a.expected_head)
         result = invoke(common, scratch)

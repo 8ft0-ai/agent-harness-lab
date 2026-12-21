@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import stat
 import subprocess
 from collections import defaultdict
@@ -189,13 +190,20 @@ def reconcile(rows, breaker):
     }, ids)
 
 
-def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout, relay_key, external_factory):
+def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout, mode, relay_key, factory):
     cell = run / f"{idx:02d}"
     cell.mkdir(mode=0o700)
     sync_directory(run)
     policy = manifest["breaker_plan"]
     task_bytes = canonical(task)
     parent_relay = nullcontext(None)
+    if mode == MODE and (relay_key is not None or factory is not None):
+        raise ValueError("offline direct transport cannot open a host relay")
+    if mode == "RELAY_SYNTHETIC" and (relay_key != relay.MOCK_KEY or not callable(factory)
+                                          or factory is relay.https_factory):
+        raise ValueError("relay qualification requires explicitly injected synthetic transport")
+    if mode == "LIVE" and (not relay_key or relay_key == relay.MOCK_KEY or factory is not relay.https_factory):
+        raise ValueError("live transport must be explicitly authorised and pinned")
     host_cell = run / "host-relay" / f"{idx:02d}"
     if relay_key is not None:
         host_cell.parent.mkdir(mode=0o700, exist_ok=True)
@@ -205,8 +213,7 @@ def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout, 
         relay_policy = dict(policy)
         if fault == "timeout":
             relay_policy["per_request_timeout_ms"] = 1200
-        kwargs = {} if external_factory is None else {"factory": external_factory(idx, arm, fault)}
-        parent_relay = relay.Relay(cell, host_cell, relay_policy, relay_key, **kwargs)
+        parent_relay = relay.Relay(cell, host_cell, relay_policy, relay_key, factory=factory)
     with TemporaryDirectory(prefix="cell-input-", dir=run) as staging, parent_relay as transport:
         staged = Path(staging)
         (staged / "task.json").write_bytes(task_bytes)
@@ -339,8 +346,8 @@ def execute(args):
     order, oracle, fixtures = grade.setup()
     binding = dict(mode=mode, candidate=args.expected_head, sources=bind_hashes,
                    scenario=args.scenario, dependency_lock=LOCK, planned_cells=len(order))
-    key = None
-    external = None
+    credential = None
+    synthetic_factory = None
     if mode == "LIVE":
         home = relay.owner_home()
         if state != home / ".local" / "state" / "agent-harness-lab" / "pi32-live" \
@@ -348,22 +355,22 @@ def execute(args):
             raise ValueError("live uses the fixed private owner state and approval path")
         binding["approval_sha256"] = relay.approval_record(args.approval, args.expected_head, bind_hashes)
     elif mode == "RELAY_SYNTHETIC":
-        key = relay.MOCK_KEY
+        credential = relay.MOCK_KEY
         fake = checked_module("nvidia_relay_mock.py", sources)
-        def external(idx, arm, fault):
+        def synthetic_factory(idx, arm, fault):
             events = []
-            return lambda _timeout: fake.Upstream(idx, arm, fault, relay.MODEL, key, events)
+            return lambda _timeout: fake.Upstream(idx, arm, fault, relay.MODEL, relay.MOCK_KEY, events)
     run = claim(state, binding)
     if mode == "LIVE":
         try:
-            key = relay.load_owner_credential()
+            credential = relay.load_owner_credential()
         except (ValueError, OSError, subprocess.SubprocessError):
-            key = None
+            credential = None
     records = []
     totals = defaultdict(int)
     limiter = manifest["breaker_plan"]
     t0 = monotonic()
-    stop = "dedicated_credential_unavailable" if mode == "LIVE" and key is None else None
+    stop = "dedicated_credential_unavailable" if mode == "LIVE" and credential is None else None
     session_ids = set()
     response_ids = set()
     for idx, (task, arm) in enumerate(order, start=1):
@@ -380,9 +387,11 @@ def execute(args):
         try:
             scenario = args.scenario if idx == 2 and args.scenario != "normal" else "none"
             remaining = limiter["including_final_cell_backstop_ms"] - elapsed
+            factory = (relay.https_factory if mode == "LIVE" else
+                       synthetic_factory(idx, arm, scenario) if mode == "RELAY_SYNTHETIC" else None)
             cell, row, ids = execute_cell(run, idx, fixtures[task], arm, scenario, runtime, node, manifest,
                                          min(remaining, limiter["per_session_timeout_ms"] + 1000) / 1000,
-                                         key, external)
+                                         mode, credential, factory)
             if ids & response_ids or row["session"] is not None and row["session"] in session_ids:
                 row.update(status="no_score", reason="duplicate_campaign_identity", answer=None,
                            input=None, output=None, task_read_before_final=None)
@@ -397,9 +406,9 @@ def execute(args):
         if row["session"] is not None:
             session_ids.add(row["session"])
         response_ids.update(ids)
-        for key, value in row["meter"].items():
+        for metric, value in row["meter"].items():
             if type(value) is int:
-                totals[key] += value
+                totals[metric] += value
         records.append(row)
         if row["status"] == "no_score":
             stop = row["reason"]
@@ -435,6 +444,8 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     try:
+        if (args.offline or args.offline_relay) and {name for _, name in socket.if_nameindex()} != {"lo"}:
+            raise ValueError("offline modes require an OS network namespace with loopback only")
         return execute(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as e:
         parser.exit(3, f"not launched: {e}\n")

@@ -250,7 +250,7 @@ def verify_stream(raw, key, output_cap):
 
 class Relay:
     """Exactly one sequential scoped HTTP stream per admitted request."""
-    def __init__(self, cell, host_cell, breaker, key, factory=https_factory):
+    def __init__(self, cell, host_cell, breaker, key, *, factory):
         self.cell = cell
         self.host_cell = host_cell
         self.breaker = breaker

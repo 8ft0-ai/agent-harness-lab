@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
 HERE = Path(__file__).resolve().parent
+NETLESS = ["bwrap", "--unshare-net", "--die-with-parent", "--bind", "/", "/", "--"]
 
 
 def load(p):
@@ -18,7 +19,7 @@ def load(p):
 
 
 def exercise(runtime, head, scratch):
-    common = [sys.executable, "-B", str(HERE / "campaign.py"), "--runtime", str(runtime),
+    common = [*NETLESS, sys.executable, "-B", str(HERE / "campaign.py"), "--runtime", str(runtime),
               "--state", str(scratch), "--expected-head", head]
     claims = {}
     for scenario in ("normal", "quota", "timeout", "identity", "usage", "route", "cap", "length"):
@@ -123,7 +124,7 @@ def descendants(pid):
 def qualify_outer_watchdog(runtime, head, scratch):
     state = scratch / "watchdog"
     state.mkdir(mode=0o700)
-    args = ["timeout", "--signal=INT", "--kill-after=2s", "8s", sys.executable, "-B",
+    args = ["timeout", "--signal=INT", "--kill-after=2s", "8s", *NETLESS, sys.executable, "-B",
             str(HERE / "campaign.py"), "--runtime", str(runtime), "--state", str(state),
             "--expected-head", head, "--offline", "--scenario", "outer_hold"]
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
@@ -172,7 +173,7 @@ def qualify_hidden_edit(runtime, head, scratch):
                                             for line in lines) + "\n")
     assert not subprocess.check_output(["git", "-C", str(checkout), "status", "--porcelain"])
     subprocess.run(["sha256sum", "-c", "--status", str(sums)], cwd=checkout, check=True)
-    proc = subprocess.run([sys.executable, "-B", str(checkout / parent / "campaign.py"),
+    proc = subprocess.run([*NETLESS, sys.executable, "-B", str(checkout / parent / "campaign.py"),
                            "--runtime", str(runtime), "--state", str(state), "--expected-head", head,
                            "--offline"], capture_output=True, text=True, timeout=15)
     assert proc.returncode == 3 and "committed blob" in proc.stderr and not list(state.iterdir())
@@ -184,7 +185,7 @@ def qualify_hidden_edit(runtime, head, scratch):
     subprocess.run(["git", "-C", str(checkout), "update-index", "--assume-unchanged", str(grader)], check=True)
     (checkout / grader).write_text('raise SystemExit("hidden grader must not execute")\n')
     assert not subprocess.check_output(["git", "-C", str(checkout), "status", "--porcelain"])
-    proc = subprocess.run([sys.executable, "-B", str(checkout / parent / "campaign.py"),
+    proc = subprocess.run([*NETLESS, sys.executable, "-B", str(checkout / parent / "campaign.py"),
                            "--runtime", str(runtime), "--state", str(state), "--expected-head", head,
                            "--offline"], capture_output=True, text=True, timeout=15)
     assert proc.returncode == 3 and "committed blob" in proc.stderr and "grade.py" in proc.stderr
@@ -199,7 +200,7 @@ def qualify_hidden_edit(runtime, head, scratch):
     subprocess.run([*argv, "replace", original, impostor], check=True)
     assert subprocess.check_output([*argv, "cat-file", "blob", f"{head}:{grader}"]) != source
     missing_state = scratch / "no-claim-missing-state"
-    proc = subprocess.run([sys.executable, "-B", str(checkout / parent / "campaign.py"),
+    proc = subprocess.run([*NETLESS, sys.executable, "-B", str(checkout / parent / "campaign.py"),
                            "--runtime", str(runtime), "--state", str(missing_state), "--expected-head", head,
                            "--offline"], capture_output=True, text=True, timeout=15)
     assert proc.returncode == 3 and "no-claim-missing-state" in proc.stderr and "committed blob" not in proc.stderr

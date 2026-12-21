@@ -15,7 +15,7 @@ python3 -B experiments/procedural-knowledge/nvidia-check.py \
     --runtime "$fresh_pi_dependencies" --expected-head "$exact_head"
 ```
 
-The synthetic adapter uses the same process, broker/Unix socket, Pi request, response stream and scoring path, substitutes the external HTTPS constructor only, and sets the fixture credential only. It cannot open the real NVIDIA connection. This does not test NVIDIA server behaviour, public network/TLS connectivity, or the service-side quota and charge.
+The synthetic adapter uses the same broker/Unix socket, Pi request, response stream and scoring path and explicitly injects a fixture constructor and credential. There is no default host factory; the actual HTTPS factory is accepted only on the separately approved live path. Both offline modes require an outer OS loopback-only namespace in addition to the per-cell isolation, which the checker applies automatically. This does not test NVIDIA server behaviour, public network/TLS connectivity, or the service-side quota and charge.
 
 ## Exact live boundary
 
