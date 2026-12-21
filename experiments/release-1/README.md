@@ -83,3 +83,47 @@ removed. A failed or absent native proof is not covered by reference tests.
 The normal native lanes run the clean case; unsafe-write, unsupported-report,
 early-stop and budget-cap cases run in the reference controller without any
 real operations.
+
+## Owner-operated live pair (separate draft; do not run before acceptance)
+
+This lane substitutes the reviewed NVIDIA transport for the scripted planner;
+it does not change Agent Eval, the #114 launchers, the oracle, or either
+harness’s native tool surface. Use the same pinned checkouts and private empty
+scratch as the offline lane. Require exact-head independent review, qualified
+offline receipts and one recorded owner approval for this pair. Before running,
+the owner verifies that their fresh, dedicated NVIDIA test credential is
+eligible for the explicit [Nemotron Lightning route][nvidia] at no cost and has
+headroom for at most 16 calls. Do not use experimental production credentials,
+or a free-looking route without verified account eligibility. There is no paid
+substitute, generic key environment fallback, retry, or single-harness live CLI.
+
+```sh
+python3 -I -B experiments/release-1/live_pair.py \
+  --agent-eval "$eval_checkout" --home-infra "$infra_checkout" \
+  --scratch "$scratch" --allow-public-image-pull \
+  --authorise one-free-matched-release-1-pair --confirm-dedicated-free-route
+```
+
+Enter the dedicated key **once** in the hidden local Nexus terminal prompt,
+never in Slack, shell arguments, a file, or a container. Run this command once
+for the approved pair. The owner process alone holds the secret. Both native
+clients continue speaking only to their private loopback stub. The host uses
+the same fixed model/endpoint, direct-answer settings, zero temperature and
+synthetic tool contract in both lanes. Each upstream request is rebuilt solely
+from the synthetic brief and authenticated, model-visible tool observations;
+no native system prompt, workspace or raw tool/model trace reaches NVIDIA.
+The final acknowledgement after a report is local, not an extra model call.
+
+Maximum: 8 provider requests per harness, 16 for the pair, 256 output tokens
+per request, an 8-second call deadline, a 100-second planner lane and a
+160-second native pipe ceiling (image preparation is separately bounded).
+A provider or quota refusal is reported without retry or fallback; identical
+provider configuration failures do not trigger the second lane. Arbitrary
+output, attempted writes, invented references or unknown tools are not sent to
+either harness. Sanitised receipts contain only fixed outcomes, counts, hashes
+and verified typed public fixture actions; the pinned grader evaluates them,
+including alternate permitted read order. Provider billing is not inferred
+from those receipts. This is one controlled integration pair, not a benchmark
+ranking the harnesses or testing all native prompt behaviour.
+
+[nvidia]: https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b
