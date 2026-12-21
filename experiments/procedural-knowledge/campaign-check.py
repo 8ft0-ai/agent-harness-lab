@@ -190,6 +190,21 @@ def qualify_hidden_edit(runtime, head, scratch):
     assert proc.returncode == 3 and "committed blob" in proc.stderr and "grade.py" in proc.stderr
     assert "hidden grader must not execute" not in proc.stderr and not list(state.iterdir())
 
+    source = subprocess.check_output(["git", "-C", str(checkout), "cat-file", "blob", f"{head}:{grader}"])
+    (checkout / grader).write_bytes(source)
+    argv = ["git", "-C", str(checkout)]
+    original = subprocess.check_output([*argv, "rev-parse", f"{head}:{grader}"], text=True).strip()
+    impostor = subprocess.check_output([*argv, "hash-object", "-w", "--stdin"],
+                                      input=b'raise SystemExit("Git replacement must not execute")').decode().strip()
+    subprocess.run([*argv, "replace", original, impostor], check=True)
+    assert subprocess.check_output([*argv, "cat-file", "blob", f"{head}:{grader}"]) != source
+    missing_state = scratch / "no-claim-missing-state"
+    proc = subprocess.run([sys.executable, "-B", str(checkout / parent / "campaign.py"),
+                           "--runtime", str(runtime), "--state", str(missing_state), "--expected-head", head,
+                           "--offline"], capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 3 and "no-claim-missing-state" in proc.stderr and "committed blob" not in proc.stderr
+    assert "Git replacement must not execute" not in proc.stderr and not missing_state.exists()
+
 
 def main():
     p = argparse.ArgumentParser()
@@ -204,7 +219,7 @@ def main():
         qualify_hidden_edit(a.runtime, a.expected_head, scratch)
     assert not Path(tmp).exists(), "qualification scratch state not cleaned"
     print(json.dumps({**result, "cleanup": True, "outer_watchdog_held_stream": True,
-                      "hidden_source_edit_rejected": True}, indent=2, sort_keys=True))
+                      "hidden_source_edit_rejected": True, "git_replacement_ignored": True}, indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":

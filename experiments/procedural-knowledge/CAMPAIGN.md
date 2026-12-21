@@ -4,7 +4,7 @@ This is the same session, request-admission, usage settlement and grading path i
 
 ## Reproduce
 
-On Nexus (Debian 13 x86_64, Node 24.24.0 and bwrap), prepare fresh Pi 1.8.0 dependencies using the pinned `npm ci --ignore-scripts` instructions in [README.md](README.md). Use a clean detached checkout at the exact reviewed successor, not a mutable branch reference. The launcher checks the actual governing and execution bytes against committed Git blobs before claiming a launch; a clean status or self-consistent mutable checksum is not enough. Only public dependency staging may contact the registry; the run does not. Debian's existing npm cache is sufficient for `npm ci --offline --ignore-scripts --no-audit --no-fund` where staged.
+On Nexus (Debian 13 x86_64, Node 24.24.0 and bwrap), prepare fresh Pi 1.8.0 dependencies using the pinned `npm ci --ignore-scripts` instructions in [README.md](README.md). Use a clean detached checkout at the exact reviewed successor, not a mutable branch reference. The launcher checks the actual governing and execution bytes against committed Git blobs before claiming a launch; a clean status or self-consistent mutable checksum is not enough. Git replacement objects are disabled for these checks; the grader is loaded from verified committed source, not the Python bytecode cache. Start the command from an independently trusted reviewed checkout: these checks are not a defence against replacing the launcher itself or an adversarial host. Only public dependency staging may contact the registry; the run does not. Debian's existing npm cache is sufficient for `npm ci --offline --ignore-scripts --no-audit --no-fund` where staged.
 
 ```sh
 python3 -B experiments/procedural-knowledge/campaign-check.py \

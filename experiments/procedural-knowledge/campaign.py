@@ -38,8 +38,14 @@ def canonical(obj):
     return (json.dumps(obj, separators=(",", ":"), sort_keys=True) + "\n").encode()
 
 
+def git_bytes(*args):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    return subprocess.check_output(["git", "-C", str(REPO), *args], env=env)
+
+
 def git(*args):
-    return subprocess.check_output(["git", "-C", str(REPO), *args], text=True).strip()
+    return git_bytes(*args).decode().strip()
 
 
 def sync_directory(path):
@@ -88,7 +94,7 @@ def source_bound(head):
     grader = None
     for p in paths:
         relative = p.relative_to(REPO).as_posix()
-        blob = subprocess.check_output(["git", "-C", str(REPO), "cat-file", "blob", f"{head}:{relative}"])
+        blob = git_bytes("cat-file", "blob", f"{head}:{relative}")
         if p.resolve() != p or not p.is_file() or p.read_bytes() != blob:
             raise ValueError(f"worktree bytes differ from committed blob: {relative}")
         if p == HERE / "grade.py":
