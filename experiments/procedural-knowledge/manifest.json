@@ -1,0 +1,75 @@
+{
+  "kind": "lab-procedural-knowledge-prospective/v1",
+  "issue": 32,
+  "status": "HOLD_NOT_AUTHORISED",
+  "environment": {
+    "host": "Nexus",
+    "os": "Debian 13 x86_64",
+    "node": "v24.24.0",
+    "harness": "@earendil-works/pi-coding-agent@1.8.0",
+    "lock": "../../harnesses/pi/npm/package-lock.json",
+    "lock_sha256": "086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f",
+    "workspace": "fresh process/profile; task.json only; C adds skill in profile; no additional tool",
+    "tools": [
+      "read"
+    ],
+    "automatic_memory": false,
+    "compaction": false,
+    "retries": 0
+  },
+  "provider": {
+    "route": "https://integrate.api.nvidia.com/v1/chat/completions",
+    "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "temperature": 1,
+    "thinking": "off",
+    "expenditure_aud": 0,
+    "paid_fallback": false,
+    "free_entitlement": "check before any separate authorisation and launch; route ID is not weights attestation"
+  },
+  "arms": {
+    "A": "base prompt.txt only",
+    "B": "base prompt.txt followed by one blank line then exact SKILL.md body after frontmatter",
+    "C": "base prompt.txt only and SKILL.md in stock resource loader profile skills/evidence-check/SKILL.md; no forced invocation"
+  },
+  "arm_per_task_order": {
+    "catalog-rollout": "ABC",
+    "restore-audit": "BCA",
+    "schema-sync": "CAB",
+    "cache-cutover": "ACB",
+    "metrics-release": "CBA",
+    "artifact-window": "BAC",
+    "index-rebuild": "ACB",
+    "dataset-export": "BAC"
+  },
+  "breaker_plan": {
+    "per_request_output_tokens": 32768,
+    "per_request_body_bytes": 524288,
+    "per_request_timeout_ms": 300000,
+    "per_session_requests": 30,
+    "per_session_tools": 300,
+    "stop_on_consecutive_identical_tool_call": 3,
+    "per_session_timeout_ms": 1800000,
+    "maximum_admitted_requests": 720,
+    "maximum_reserved_output_tokens": 23592960,
+    "no_new_cell_after_ms": 18000000,
+    "including_final_cell_backstop_ms": 19800000,
+    "supervisor_backstop_ms": 21300000,
+    "abort_campaign_on": "provider, identity, transport, accounting, isolation or entitlement failure; no replay or replacement"
+  },
+  "stop_conditions": [
+    "Offline only in this candidate",
+    "Separate independent technical and scientific acceptance of exact source and future live transport",
+    "Explicit separate owner launch authority, confirmed eligible free route, fixed head and executable fail-closed live launch manifest"
+  ],
+  "grader": {
+    "source": "grade.py",
+    "reference": "oracle.json",
+    "terminal_statuses": [
+      "complete",
+      "limited",
+      "no_score",
+      "unrun"
+    ],
+    "receipt_schema": "Ordered objects: task, arm, status, answer (only when complete), reason (otherwise), input, output, active_ms, tools (null when unknown); provider ledger separately reconciles admissions, usage and reservations."
+  }
+}

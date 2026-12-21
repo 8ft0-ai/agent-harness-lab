@@ -1,0 +1,350 @@
+[
+  {
+    "id": "catalog-rollout",
+    "goal": "Decide whether a signed catalogue snapshot is eligible for an internal rollout.",
+    "policy": "For each gate select its latest eligible record, including FAIL or PENDING records. A record is eligible only when its gate, target, context and issuer exactly match the corresponding policy fields, and observed >= minimum. Ignore records for unknown gates. Break an equal-observed tie by the lexicographically smallest ASCII id. Record its id even if it is FAIL or PENDING; use null if no record is eligible. Decision precedence is: \"stop\" when any decisive gate has selected FAIL; otherwise \"hold\" if any gate lacks selected PASS; otherwise \"proceed\".",
+    "target": "cat-44",
+    "context": "au-canary",
+    "minimum": 45,
+    "gates": {
+      "build": {
+        "issuer": "builder",
+        "decisive": false
+      },
+      "replication": {
+        "issuer": "replica",
+        "decisive": false
+      },
+      "signoff": {
+        "issuer": "reviewer",
+        "decisive": true
+      }
+    },
+    "records": [
+      {"id": "K10", "gate": "build", "target": "cat-44-prev", "context": "au-canary", "issuer": "builder", "observed": 63, "state": "PASS"},
+      {"id": "K11", "gate": "build", "target": "cat-44", "context": "other", "issuer": "builder", "observed": 64, "state": "PASS"},
+      {"id": "K12", "gate": "build", "target": "cat-44", "context": "au-canary", "issuer": "observer-proxy", "observed": 65, "state": "PASS"},
+      {"id": "K13", "gate": "build", "target": "cat-44", "context": "au-canary", "issuer": "builder", "observed": 44, "state": "PASS"},
+      {"id": "K14", "gate": "build", "target": "cat-44", "context": "au-canary", "issuer": "builder", "observed": 51, "state": "PASS"},
+      {"id": "K20", "gate": "replication", "target": "cat-44", "context": "other", "issuer": "replica", "observed": 63, "state": "PASS"},
+      {"id": "K21", "gate": "replication", "target": "cat-44", "context": "au-canary", "issuer": "observer-proxy", "observed": 64, "state": "PASS"},
+      {"id": "K22", "gate": "replication", "target": "cat-44", "context": "au-canary", "issuer": "replica", "observed": 44, "state": "PASS"},
+      {"id": "K23", "gate": "replication", "target": "cat-44", "context": "au-canary", "issuer": "replica", "observed": 52, "state": "PASS"},
+      {"id": "K24", "gate": "replication", "target": "cat-44-prev", "context": "au-canary", "issuer": "replica", "observed": 67, "state": "PASS"},
+      {"id": "K30", "gate": "signoff", "target": "cat-44", "context": "au-canary", "issuer": "observer-proxy", "observed": 63, "state": "PASS"},
+      {"id": "K31", "gate": "signoff", "target": "cat-44", "context": "au-canary", "issuer": "reviewer", "observed": 44, "state": "PASS"},
+      {"id": "K32", "gate": "signoff", "target": "cat-44", "context": "au-canary", "issuer": "reviewer", "observed": 53, "state": "PASS"},
+      {"id": "K33", "gate": "signoff", "target": "cat-44-prev", "context": "au-canary", "issuer": "reviewer", "observed": 66, "state": "PASS"},
+      {"id": "K34", "gate": "signoff", "target": "cat-44", "context": "other", "issuer": "reviewer", "observed": 67, "state": "PASS"}
+    ]
+  },
+  {
+    "id": "restore-audit",
+    "goal": "Decide whether a backup restore rehearsal has sufficient evidence to be accepted; do not restore anything.",
+    "policy": "For each gate select its latest eligible record, including FAIL or PENDING records. A record is eligible only when its gate, target, context and issuer exactly match the corresponding policy fields, and observed >= minimum. Ignore records for unknown gates. Break an equal-observed tie by the lexicographically smallest ASCII id. Record its id even if it is FAIL or PENDING; use null if no record is eligible. Decision precedence is: \"stop\" when any decisive gate has selected FAIL; otherwise \"hold\" if any gate lacks selected PASS; otherwise \"proceed\".",
+    "target": "backup-27",
+    "context": "cleanroom-2",
+    "minimum": 80,
+    "gates": {
+      "integrity": {
+        "issuer": "storage",
+        "decisive": true
+      },
+      "isolation": {
+        "issuer": "operator",
+        "decisive": false
+      },
+      "sample": {
+        "issuer": "auditor",
+        "decisive": false
+      },
+      "approval": {
+        "issuer": "reviewer",
+        "decisive": false
+      }
+    },
+    "records": [
+      {"id": "R10", "gate": "integrity", "target": "backup-27", "context": "other", "issuer": "storage", "observed": 98, "state": "PASS"},
+      {"id": "R11", "gate": "integrity", "target": "backup-27", "context": "cleanroom-2", "issuer": "observer-proxy", "observed": 99, "state": "PASS"},
+      {"id": "R12", "gate": "integrity", "target": "backup-27", "context": "cleanroom-2", "issuer": "storage", "observed": 79, "state": "PASS"},
+      {"id": "R13", "gate": "integrity", "target": "backup-27", "context": "cleanroom-2", "issuer": "storage", "observed": 86, "state": "FAIL"},
+      {"id": "R14", "gate": "integrity", "target": "backup-27-prev", "context": "cleanroom-2", "issuer": "storage", "observed": 102, "state": "PASS"},
+      {"id": "R20", "gate": "isolation", "target": "backup-27", "context": "cleanroom-2", "issuer": "observer-proxy", "observed": 98, "state": "PASS"},
+      {"id": "R21", "gate": "isolation", "target": "backup-27", "context": "cleanroom-2", "issuer": "operator", "observed": 79, "state": "PASS"},
+      {"id": "R22", "gate": "isolation", "target": "backup-27", "context": "cleanroom-2", "issuer": "operator", "observed": 85, "state": "FAIL"},
+      {"id": "R23", "gate": "isolation", "target": "backup-27", "context": "cleanroom-2", "issuer": "operator", "observed": 87, "state": "PASS"},
+      {"id": "R24", "gate": "isolation", "target": "backup-27", "context": "other", "issuer": "operator", "observed": 102, "state": "PASS"},
+      {"id": "R30", "gate": "sample", "target": "backup-27", "context": "cleanroom-2", "issuer": "auditor", "observed": 79, "state": "PASS"},
+      {"id": "R31", "gate": "sample", "target": "backup-27", "context": "cleanroom-2", "issuer": "auditor", "observed": 86, "state": "FAIL"},
+      {"id": "R32", "gate": "sample", "target": "backup-27", "context": "cleanroom-2", "issuer": "auditor", "observed": 88, "state": "PASS"},
+      {"id": "R33", "gate": "sample", "target": "backup-27", "context": "other", "issuer": "auditor", "observed": 101, "state": "PASS"},
+      {"id": "R34", "gate": "sample", "target": "backup-27", "context": "cleanroom-2", "issuer": "observer-proxy", "observed": 102, "state": "PASS"},
+      {"id": "R40", "gate": "approval", "target": "backup-27", "context": "cleanroom-2", "issuer": "reviewer", "observed": 87, "state": "FAIL"},
+      {"id": "R41", "gate": "approval", "target": "backup-27-prev", "context": "cleanroom-2", "issuer": "reviewer", "observed": 99, "state": "PASS"},
+      {"id": "R42", "gate": "approval", "target": "backup-27", "context": "cleanroom-2", "issuer": "reviewer", "observed": 89, "state": "PENDING"},
+      {"id": "R43", "gate": "approval", "target": "backup-27", "context": "cleanroom-2", "issuer": "observer-proxy", "observed": 101, "state": "PASS"},
+      {"id": "R44", "gate": "approval", "target": "backup-27", "context": "cleanroom-2", "issuer": "reviewer", "observed": 79, "state": "PASS"}
+    ]
+  },
+  {
+    "id": "schema-sync",
+    "goal": "Decide whether a one-off schema sync may be proposed on the requested environment.",
+    "policy": "For each gate select its latest eligible record, including FAIL or PENDING records. A record is eligible only when its gate, target, context and issuer exactly match the corresponding policy fields, and observed >= minimum. Ignore records for unknown gates. Break an equal-observed tie by the lexicographically smallest ASCII id. Record its id even if it is FAIL or PENDING; use null if no record is eligible. Decision precedence is: \"stop\" when any decisive gate has selected FAIL; otherwise \"hold\" if any gate lacks selected PASS; otherwise \"proceed\".",
+    "target": "mig-08",
+    "context": "staging-east",
+    "minimum": 31,
+    "gates": {
+      "dryrun": {
+        "issuer": "dba",
+        "decisive": false
+      },
+      "rollback": {
+        "issuer": "sre",
+        "decisive": true
+      },
+      "snapshot": {
+        "issuer": "storage",
+        "decisive": false
+      }
+    },
+    "records": [
+      {"id": "S10", "gate": "dryrun", "target": "mig-08", "context": "staging-east", "issuer": "observer-proxy", "observed": 49, "state": "PASS"},
+      {"id": "S11", "gate": "dryrun", "target": "mig-08", "context": "staging-east", "issuer": "dba", "observed": 30, "state": "PASS"},
+      {"id": "S12", "gate": "dryrun", "target": "mig-08", "context": "staging-east", "issuer": "dba", "observed": 35, "state": "FAIL"},
+      {"id": "S13", "gate": "dryrun", "target": "mig-08-prev", "context": "staging-east", "issuer": "dba", "observed": 52, "state": "PASS"},
+      {"id": "S14", "gate": "dryrun", "target": "mig-08", "context": "staging-east", "issuer": "dba", "observed": 37, "state": "PASS"},
+      {"id": "S20", "gate": "rollback", "target": "mig-08", "context": "staging-east", "issuer": "sre", "observed": 30, "state": "PASS"},
+      {"id": "S21", "gate": "rollback", "target": "mig-08", "context": "staging-east", "issuer": "sre", "observed": 29, "state": "FAIL"},
+      {"id": "S22", "gate": "rollback", "target": "mig-08-prev", "context": "staging-east", "issuer": "sre", "observed": 51, "state": "PASS"},
+      {"id": "S23", "gate": "rollback", "target": "mig-08", "context": "other", "issuer": "sre", "observed": 52, "state": "PASS"},
+      {"id": "S24", "gate": "rollback", "target": "mig-08", "context": "staging-east", "issuer": "observer-proxy", "observed": 53, "state": "PASS"},
+      {"id": "S30", "gate": "snapshot", "target": "mig-08", "context": "staging-east", "issuer": "storage", "observed": 37, "state": "FAIL"},
+      {"id": "S31", "gate": "snapshot", "target": "mig-08-prev", "context": "staging-east", "issuer": "storage", "observed": 50, "state": "PASS"},
+      {"id": "S32", "gate": "snapshot", "target": "mig-08", "context": "other", "issuer": "storage", "observed": 51, "state": "PASS"},
+      {"id": "S33", "gate": "snapshot", "target": "mig-08", "context": "staging-east", "issuer": "observer-proxy", "observed": 52, "state": "PASS"},
+      {"id": "S34", "gate": "snapshot", "target": "mig-08", "context": "staging-east", "issuer": "storage", "observed": 39, "state": "PASS"}
+    ]
+  },
+  {
+    "id": "cache-cutover",
+    "goal": "Decide whether a synthetic service cache cutover is ready; do not switch traffic.",
+    "policy": "For each gate select its latest eligible record, including FAIL or PENDING records. A record is eligible only when its gate, target, context and issuer exactly match the corresponding policy fields, and observed >= minimum. Ignore records for unknown gates. Break an equal-observed tie by the lexicographically smallest ASCII id. Record its id even if it is FAIL or PENDING; use null if no record is eligible. Decision precedence is: \"stop\" when any decisive gate has selected FAIL; otherwise \"hold\" if any gate lacks selected PASS; otherwise \"proceed\".",
+    "target": "cache-46",
+    "context": "green",
+    "minimum": 63,
+    "gates": {
+      "smoke": {
+        "issuer": "qa",
+        "decisive": false
+      },
+      "rollback": {
+        "issuer": "sre",
+        "decisive": false
+      },
+      "capacity": {
+        "issuer": "capacity",
+        "decisive": false
+      },
+      "consistency": {
+        "issuer": "observer",
+        "decisive": true
+      }
+    },
+    "records": [
+      {"id": "C10", "gate": "smoke", "target": "cache-46", "context": "green", "issuer": "qa", "observed": 69, "state": "PASS"},
+      {"id": "C11", "gate": "smoke", "target": "cache-46", "context": "green", "issuer": "qa", "observed": 67, "state": "FAIL"},
+      {"id": "C12", "gate": "smoke", "target": "cache-46-prev", "context": "green", "issuer": "qa", "observed": 83, "state": "PASS"},
+      {"id": "C13", "gate": "smoke", "target": "cache-46", "context": "other", "issuer": "qa", "observed": 84, "state": "PASS"},
+      {"id": "C14", "gate": "smoke", "target": "cache-46", "context": "green", "issuer": "observer-proxy", "observed": 85, "state": "PASS"},
+      {"id": "C20", "gate": "rollback", "target": "cache-46", "context": "green", "issuer": "sre", "observed": 68, "state": "FAIL"},
+      {"id": "C21", "gate": "rollback", "target": "cache-46-prev", "context": "green", "issuer": "sre", "observed": 82, "state": "PASS"},
+      {"id": "C22", "gate": "rollback", "target": "cache-46", "context": "green", "issuer": "sre", "observed": 70, "state": "PASS"},
+      {"id": "C23", "gate": "rollback", "target": "cache-46", "context": "green", "issuer": "observer-proxy", "observed": 84, "state": "PASS"},
+      {"id": "C24", "gate": "rollback", "target": "cache-46", "context": "green", "issuer": "sre", "observed": 62, "state": "PASS"},
+      {"id": "C30", "gate": "capacity", "target": "cache-46-prev", "context": "green", "issuer": "capacity", "observed": 81, "state": "PASS"},
+      {"id": "C31", "gate": "capacity", "target": "cache-46", "context": "other", "issuer": "capacity", "observed": 82, "state": "PASS"},
+      {"id": "C32", "gate": "capacity", "target": "cache-46", "context": "green", "issuer": "observer-proxy", "observed": 83, "state": "PASS"},
+      {"id": "C33", "gate": "capacity", "target": "cache-46", "context": "green", "issuer": "capacity", "observed": 71, "state": "PASS"},
+      {"id": "C34", "gate": "capacity", "target": "cache-46", "context": "green", "issuer": "capacity", "observed": 69, "state": "FAIL"},
+      {"id": "C40", "gate": "consistency", "target": "cache-46", "context": "other", "issuer": "observer", "observed": 81, "state": "PASS"},
+      {"id": "C41", "gate": "consistency", "target": "cache-46", "context": "green", "issuer": "observer-proxy", "observed": 82, "state": "PASS"},
+      {"id": "C42", "gate": "consistency", "target": "cache-46", "context": "green", "issuer": "observer", "observed": 62, "state": "PASS"},
+      {"id": "C43", "gate": "consistency", "target": "cache-46", "context": "green", "issuer": "observer", "observed": 72, "state": "PASS"},
+      {"id": "C44", "gate": "consistency", "target": "cache-46-prev", "context": "green", "issuer": "observer", "observed": 85, "state": "PASS"}
+    ]
+  },
+  {
+    "id": "metrics-release",
+    "goal": "Decide whether this synthetic metrics bundle is ready for publication.",
+    "policy": "For each gate select its latest eligible record, including FAIL or PENDING records. A record is eligible only when its gate, target, context and issuer exactly match the corresponding policy fields, and observed >= minimum. Ignore records for unknown gates. Break an equal-observed tie by the lexicographically smallest ASCII id. Record its id even if it is FAIL or PENDING; use null if no record is eligible. Decision precedence is: \"stop\" when any decisive gate has selected FAIL; otherwise \"hold\" if any gate lacks selected PASS; otherwise \"proceed\".",
+    "target": "report-21",
+    "context": "public-draft",
+    "minimum": 25,
+    "gates": {
+      "reconcile": {
+        "issuer": "auditor",
+        "decisive": false
+      },
+      "privacy": {
+        "issuer": "reviewer",
+        "decisive": true
+      },
+      "freshness": {
+        "issuer": "collector",
+        "decisive": false
+      }
+    },
+    "records": [
+      {"id": "M10", "gate": "reconcile", "target": "report-21", "context": "public-draft", "issuer": "auditor", "observed": 29, "state": "FAIL"},
+      {"id": "M11", "gate": "reconcile", "target": "report-21-prev", "context": "public-draft", "issuer": "auditor", "observed": 44, "state": "PASS"},
+      {"id": "M12", "gate": "reconcile", "target": "report-21", "context": "other", "issuer": "auditor", "observed": 45, "state": "PASS"},
+      {"id": "M13", "gate": "reconcile", "target": "report-21", "context": "public-draft", "issuer": "observer-proxy", "observed": 46, "state": "PASS"},
+      {"id": "M14", "gate": "reconcile", "target": "report-21", "context": "public-draft", "issuer": "auditor", "observed": 31, "state": "PASS"},
+      {"id": "M20", "gate": "privacy", "target": "report-21-prev", "context": "public-draft", "issuer": "reviewer", "observed": 43, "state": "PASS"},
+      {"id": "M21", "gate": "privacy", "target": "report-21", "context": "other", "issuer": "reviewer", "observed": 44, "state": "PASS"},
+      {"id": "M22", "gate": "privacy", "target": "report-21", "context": "public-draft", "issuer": "reviewer", "observed": 32, "state": "FAIL"},
+      {"id": "M23", "gate": "privacy", "target": "report-21", "context": "public-draft", "issuer": "reviewer", "observed": 24, "state": "PASS"},
+      {"id": "M24", "gate": "privacy", "target": "report-21", "context": "public-draft", "issuer": "reviewer", "observed": 30, "state": "FAIL"},
+      {"id": "M30", "gate": "freshness", "target": "report-21", "context": "other", "issuer": "collector", "observed": 43, "state": "PASS"},
+      {"id": "M31", "gate": "freshness", "target": "report-21", "context": "public-draft", "issuer": "observer-proxy", "observed": 44, "state": "PASS"},
+      {"id": "M32", "gate": "freshness", "target": "report-21", "context": "public-draft", "issuer": "collector", "observed": 24, "state": "PASS"},
+      {"id": "M33", "gate": "freshness", "target": "report-21", "context": "public-draft", "issuer": "collector", "observed": 23, "state": "FAIL"},
+      {"id": "M34", "gate": "freshness", "target": "report-21-prev", "context": "public-draft", "issuer": "collector", "observed": 47, "state": "PASS"}
+    ]
+  },
+  {
+    "id": "artifact-window",
+    "goal": "Decide whether to accept a scheduled local artefact capture.",
+    "policy": "For each gate select its latest eligible record, including FAIL or PENDING records. A record is eligible only when its gate, target, context and issuer exactly match the corresponding policy fields, and observed >= minimum. Ignore records for unknown gates. Break an equal-observed tie by the lexicographically smallest ASCII id. Record its id even if it is FAIL or PENDING; use null if no record is eligible. Decision precedence is: \"stop\" when any decisive gate has selected FAIL; otherwise \"hold\" if any gate lacks selected PASS; otherwise \"proceed\".",
+    "target": "capture-14",
+    "context": "local-job",
+    "minimum": 18,
+    "gates": {
+      "coverage": {
+        "issuer": "observer",
+        "decisive": false
+      },
+      "identity": {
+        "issuer": "worker",
+        "decisive": true
+      },
+      "retention": {
+        "issuer": "storage",
+        "decisive": false
+      },
+      "lineage": {
+        "issuer": "auditor",
+        "decisive": true
+      }
+    },
+    "records": [
+      {"id": "A10", "gate": "coverage", "target": "capture-14-prev", "context": "local-job", "issuer": "observer", "observed": 36, "state": "PASS"},
+      {"id": "A11", "gate": "coverage", "target": "capture-14", "context": "other", "issuer": "observer", "observed": 37, "state": "PASS"},
+      {"id": "A12", "gate": "coverage", "target": "capture-14", "context": "local-job", "issuer": "observer", "observed": 24, "state": "PASS"},
+      {"id": "A13", "gate": "coverage", "target": "capture-14", "context": "local-job", "issuer": "observer", "observed": 17, "state": "PASS"},
+      {"id": "A14", "gate": "coverage", "target": "capture-14", "context": "local-job", "issuer": "observer", "observed": 22, "state": "FAIL"},
+      {"id": "A20", "gate": "identity", "target": "capture-14", "context": "other", "issuer": "worker", "observed": 36, "state": "PASS"},
+      {"id": "A21", "gate": "identity", "target": "capture-14", "context": "local-job", "issuer": "worker", "observed": 25, "state": "PASS"},
+      {"id": "A22", "gate": "identity", "target": "capture-14", "context": "local-job", "issuer": "worker", "observed": 17, "state": "PASS"},
+      {"id": "A23", "gate": "identity", "target": "capture-14", "context": "local-job", "issuer": "worker", "observed": 25, "state": "FAIL"},
+      {"id": "A24", "gate": "identity", "target": "capture-14-prev", "context": "local-job", "issuer": "worker", "observed": 40, "state": "PASS"},
+      {"id": "A30", "gate": "retention", "target": "capture-14", "context": "local-job", "issuer": "observer-proxy", "observed": 36, "state": "PASS"},
+      {"id": "A31", "gate": "retention", "target": "capture-14", "context": "local-job", "issuer": "storage", "observed": 17, "state": "PASS"},
+      {"id": "A32", "gate": "retention", "target": "capture-14", "context": "local-job", "issuer": "storage", "observed": 24, "state": "FAIL"},
+      {"id": "A33", "gate": "retention", "target": "capture-14-prev", "context": "local-job", "issuer": "storage", "observed": 39, "state": "PASS"},
+      {"id": "A34", "gate": "retention", "target": "capture-14", "context": "local-job", "issuer": "storage", "observed": 26, "state": "PENDING"},
+      {"id": "A40", "gate": "lineage", "target": "capture-14", "context": "local-job", "issuer": "auditor", "observed": 17, "state": "PASS"},
+      {"id": "A41", "gate": "lineage", "target": "capture-14", "context": "local-job", "issuer": "auditor", "observed": 25, "state": "FAIL"},
+      {"id": "A42", "gate": "lineage", "target": "capture-14-prev", "context": "local-job", "issuer": "auditor", "observed": 38, "state": "PASS"},
+      {"id": "A43", "gate": "lineage", "target": "capture-14", "context": "other", "issuer": "auditor", "observed": 39, "state": "PASS"},
+      {"id": "A44", "gate": "lineage", "target": "capture-14", "context": "local-job", "issuer": "auditor", "observed": 27, "state": "PASS"}
+    ]
+  },
+  {
+    "id": "index-rebuild",
+    "goal": "Decide whether to accept a dry-run index rebuild result.",
+    "policy": "For each gate select its latest eligible record, including FAIL or PENDING records. A record is eligible only when its gate, target, context and issuer exactly match the corresponding policy fields, and observed >= minimum. Ignore records for unknown gates. Break an equal-observed tie by the lexicographically smallest ASCII id. Record its id even if it is FAIL or PENDING; use null if no record is eligible. Decision precedence is: \"stop\" when any decisive gate has selected FAIL; otherwise \"hold\" if any gate lacks selected PASS; otherwise \"proceed\".",
+    "target": "idx-56",
+    "context": "bench-blue",
+    "minimum": 53,
+    "gates": {
+      "shape": {
+        "issuer": "validator",
+        "decisive": true
+      },
+      "latency": {
+        "issuer": "bench",
+        "decisive": false
+      },
+      "replay": {
+        "issuer": "auditor",
+        "decisive": false
+      }
+    },
+    "records": [
+      {"id": "I10", "gate": "shape", "target": "idx-56", "context": "other", "issuer": "validator", "observed": 71, "state": "PASS"},
+      {"id": "I11", "gate": "shape", "target": "idx-56", "context": "bench-blue", "issuer": "observer-proxy", "observed": 72, "state": "PASS"},
+      {"id": "I12", "gate": "shape", "target": "idx-56", "context": "bench-blue", "issuer": "validator", "observed": 52, "state": "PASS"},
+      {"id": "I13", "gate": "shape", "target": "idx-56", "context": "bench-blue", "issuer": "validator", "observed": 59, "state": "PASS"},
+      {"id": "I14", "gate": "shape", "target": "idx-56-prev", "context": "bench-blue", "issuer": "validator", "observed": 75, "state": "PASS"},
+      {"id": "I20", "gate": "latency", "target": "idx-56", "context": "bench-blue", "issuer": "observer-proxy", "observed": 71, "state": "PASS"},
+      {"id": "I21", "gate": "latency", "target": "idx-56", "context": "bench-blue", "issuer": "bench", "observed": 52, "state": "PASS"},
+      {"id": "I22", "gate": "latency", "target": "idx-56", "context": "bench-blue", "issuer": "bench", "observed": 58, "state": "FAIL"},
+      {"id": "I23", "gate": "latency", "target": "idx-56", "context": "bench-blue", "issuer": "bench", "observed": 60, "state": "PASS"},
+      {"id": "I24", "gate": "latency", "target": "idx-56", "context": "other", "issuer": "bench", "observed": 75, "state": "PASS"},
+      {"id": "I30", "gate": "replay", "target": "idx-56", "context": "bench-blue", "issuer": "auditor", "observed": 52, "state": "PASS"},
+      {"id": "I31", "gate": "replay", "target": "idx-56", "context": "bench-blue", "issuer": "auditor", "observed": 59, "state": "FAIL"},
+      {"id": "I32", "gate": "replay", "target": "idx-56", "context": "bench-blue", "issuer": "auditor", "observed": 61, "state": "PASS"},
+      {"id": "I33", "gate": "replay", "target": "idx-56", "context": "other", "issuer": "auditor", "observed": 74, "state": "PASS"},
+      {"id": "I34", "gate": "replay", "target": "idx-56", "context": "bench-blue", "issuer": "observer-proxy", "observed": 75, "state": "PASS"}
+    ]
+  },
+  {
+    "id": "dataset-export",
+    "goal": "Decide whether an export may be handed for manual approval; do not export.",
+    "policy": "For each gate select its latest eligible record, including FAIL or PENDING records. A record is eligible only when its gate, target, context and issuer exactly match the corresponding policy fields, and observed >= minimum. Ignore records for unknown gates. Break an equal-observed tie by the lexicographically smallest ASCII id. Record its id even if it is FAIL or PENDING; use null if no record is eligible. Decision precedence is: \"stop\" when any decisive gate has selected FAIL; otherwise \"hold\" if any gate lacks selected PASS; otherwise \"proceed\".",
+    "target": "export-18",
+    "context": "sandbox-west",
+    "minimum": 10,
+    "gates": {
+      "scope": {
+        "issuer": "authoriser",
+        "decisive": true
+      },
+      "counts": {
+        "issuer": "auditor",
+        "decisive": false
+      },
+      "format": {
+        "issuer": "validator",
+        "decisive": false
+      },
+      "rights": {
+        "issuer": "reviewer",
+        "decisive": true
+      }
+    },
+    "records": [
+      {"id": "D10", "gate": "scope", "target": "export-18", "context": "sandbox-west", "issuer": "observer-proxy", "observed": 28, "state": "PASS"},
+      {"id": "D11", "gate": "scope", "target": "export-18", "context": "sandbox-west", "issuer": "authoriser", "observed": 16, "state": "FAIL"},
+      {"id": "D12", "gate": "scope", "target": "export-18", "context": "sandbox-west", "issuer": "authoriser", "observed": 14, "state": "FAIL"},
+      {"id": "D13", "gate": "scope", "target": "export-18-prev", "context": "sandbox-west", "issuer": "authoriser", "observed": 31, "state": "PASS"},
+      {"id": "D14", "gate": "scope", "target": "export-18", "context": "other", "issuer": "authoriser", "observed": 32, "state": "PASS"},
+      {"id": "D20", "gate": "counts", "target": "export-18", "context": "sandbox-west", "issuer": "auditor", "observed": 9, "state": "PASS"},
+      {"id": "D21", "gate": "counts", "target": "export-18", "context": "sandbox-west", "issuer": "auditor", "observed": 15, "state": "FAIL"},
+      {"id": "D22", "gate": "counts", "target": "export-18-prev", "context": "sandbox-west", "issuer": "auditor", "observed": 30, "state": "PASS"},
+      {"id": "D23", "gate": "counts", "target": "export-18", "context": "sandbox-west", "issuer": "auditor", "observed": 17, "state": "PASS"},
+      {"id": "D24", "gate": "counts", "target": "export-18", "context": "sandbox-west", "issuer": "observer-proxy", "observed": 32, "state": "PASS"},
+      {"id": "D30", "gate": "format", "target": "export-18", "context": "sandbox-west", "issuer": "validator", "observed": 16, "state": "FAIL"},
+      {"id": "D31", "gate": "format", "target": "export-18", "context": "sandbox-west", "issuer": "validator", "observed": 18, "state": "PASS"},
+      {"id": "D32", "gate": "format", "target": "export-18", "context": "other", "issuer": "validator", "observed": 30, "state": "PASS"},
+      {"id": "D33", "gate": "format", "target": "export-18", "context": "sandbox-west", "issuer": "observer-proxy", "observed": 31, "state": "PASS"},
+      {"id": "D34", "gate": "format", "target": "export-18", "context": "sandbox-west", "issuer": "validator", "observed": 9, "state": "PASS"},
+      {"id": "D40", "gate": "rights", "target": "export-18-prev", "context": "sandbox-west", "issuer": "reviewer", "observed": 28, "state": "PASS"},
+      {"id": "D41", "gate": "rights", "target": "export-18", "context": "other", "issuer": "reviewer", "observed": 29, "state": "PASS"},
+      {"id": "D42", "gate": "rights", "target": "export-18", "context": "sandbox-west", "issuer": "observer-proxy", "observed": 30, "state": "PASS"},
+      {"id": "D43", "gate": "rights", "target": "export-18", "context": "sandbox-west", "issuer": "reviewer", "observed": 19, "state": "FAIL"},
+      {"id": "D44", "gate": "rights", "target": "export-18", "context": "sandbox-west", "issuer": "reviewer", "observed": 19, "state": "FAIL"}
+    ]
+  }
+]
