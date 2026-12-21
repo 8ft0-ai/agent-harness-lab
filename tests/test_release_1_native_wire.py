@@ -60,7 +60,7 @@ class NativeWireTests(unittest.TestCase):
                 state.tool(broker.TOOL,{"kind":"read","target":"ci"})
             result=state.tool(broker.TOOL,first["arguments"])
             wrong={"role":"tool","tool_call_id":"another","content":json.dumps(result)}
-            with self.assertRaisesRegex(reference.Blocked,"^native_observation_missing$"):
+            with self.assertRaisesRegex(reference.Blocked,"^native_observation_id_mismatch$"):
                 state.complete(model_request(harness,[wrong]))
             right={**wrong,"tool_call_id":first["id"]}
             second=state.complete(model_request(harness,[right]))
@@ -156,3 +156,20 @@ class NativeWireTests(unittest.TestCase):
         self.assertFalse(local.version_verified("hermes",b"Hermes Agent v1.0.70\n"))
         self.assertFalse(local.version_verified("hermes",b"prefix Hermes Agent v1.0.7\n"))
         self.assertTrue(local.version_verified("openclaw",b"OpenClaw 2026.12.13 (tag)\n"))
+
+    def test_openclaw_alternate_wire_id_requires_exact_assistant_call(self):
+        action={"kind":"read","target":"head"}
+        result={"ref":"observed-only"}
+        alias={"role":"assistant","tool_calls":[{"type":"function","id":"translated",
+               "function":{"name":"release__release_action","arguments":json.dumps(action)}}]}
+        received={"role":"tool","tool_call_id":"translated","content":json.dumps(result)}
+        args=("call_release_1","release__release_action",action,result)
+        broker.observed_result("openclaw",[alias,received],*args)
+        with self.assertRaisesRegex(reference.Blocked,"^native_observation_id_mismatch$"):
+            broker.observed_result("openclaw",[received],*args)
+        with self.assertRaisesRegex(reference.Blocked,"^native_observation_id_ambiguous$"):
+            broker.observed_result("openclaw",[alias,received,received],*args)
+        with self.assertRaisesRegex(reference.Blocked,"^native_observation_content_mismatch$"):
+            broker.observed_result("openclaw",[alias,dict(received,content="prefix "+json.dumps(result))],*args)
+        with self.assertRaisesRegex(reference.Blocked,"^native_observation_tool_role_missing$"):
+            broker.observed_result("openclaw",[alias],*args)

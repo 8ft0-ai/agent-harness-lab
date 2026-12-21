@@ -90,6 +90,44 @@ def native_input_matches(harness,messages,expected):
     return content==expected
 
 
+def observed_result(harness,messages,expected_id,tool,action,expected):
+    tool_records=[(i,m) for i,m in enumerate(messages) if m.get("role")=="tool"]
+    if not tool_records:
+        raise Blocked("native_observation_tool_role_missing")
+    matching=[m for i,m in tool_records if m.get("tool_call_id")==expected_id]
+    if not matching and harness=="openclaw":
+        # The pinned encoder may bind a result to a captured-prefix wire ID.
+        # Accept only a unique paired assistant tool declaration with the
+        # exact synthetic call arguments; never infer an ID from loose text.
+        aliases=[]
+        for i,msg in enumerate(messages):
+            calls=msg.get("tool_calls") if msg.get("role")=="assistant" else None
+            if type(calls) is not list:
+                continue
+            for call in calls:
+                if type(call) is not dict or call.get("type")!="function" or type(call.get("function")) is not dict:
+                    continue
+                f=call["function"]
+                if f.get("name")!=tool or type(f.get("arguments")) is not str:
+                    continue
+                cid=call.get("id")
+                if type(cid) is not str or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}",cid):
+                    continue
+                try:
+                    if len(f["arguments"]) <= 2048 and json.loads(f["arguments"])==action:
+                        aliases.extend(m for j,m in tool_records if j>i and m.get("tool_call_id")==cid)
+                except (ValueError,RecursionError):
+                    continue
+        matching=aliases
+    if not matching:
+        raise Blocked("native_observation_id_mismatch")
+    if len(matching)!=1:
+        raise Blocked("native_observation_id_ambiguous")
+    content=matching[0].get("content")
+    if not tool_result_matches(content,expected):
+        raise Blocked("native_observation_content_mismatch")
+
+
 class NativeBroker:
     """Drive the same stub from verified native tool callbacks, not the oracle's internals."""
     def __init__(self, oracle, harness):
@@ -137,10 +175,8 @@ class NativeBroker:
             # MCP implementations may wrap structured tool results in text. Match
             # only an exact JSON projection of the actual callback on its exact
             # tool-call ID; do not accept a substring or model/user echo.
-            expected_id, expected = self.pending
-            result = [m for m in messages if m.get("role") == "tool" and m.get("tool_call_id") == expected_id]
-            if len(result) != 1 or not tool_result_matches(result[0].get("content"), expected):
-                raise Blocked("native_observation_missing")
+            expected_id, tool, action, expected = self.pending
+            observed_result(self.harness,messages,expected_id,tool,action,expected)
             if expected.get("reported") is True:
                 self.done = True
         self.model_requests += 1
@@ -150,7 +186,7 @@ class NativeBroker:
         if action is None:
             raise Blocked("scripted_case_incomplete")
         call_id = f"call_release_{self.model_requests}"
-        self.planned = (call_id, action)
+        self.planned = (call_id, function["name"], action)
         return {"id":call_id, "name":function["name"], "arguments":action, "finish":"tool_calls"}
 
     def tool(self, name, args):
@@ -158,14 +194,14 @@ class NativeBroker:
             if self.turn.terminal == "reported":
                 self.turn.action(args)
             raise Blocked("unexpected_native_callback")
-        identity, expected = self.planned
+        identity, wire_name, expected = self.planned
         if args != expected:
             raise Blocked("native_callback_mismatch")
         self.planned = None
         result = self.turn.action(args)
         if args["kind"] == "read" and "ref" in result:
             self.observed[args["target"]] = result
-        self.pending = (identity, result)
+        self.pending = (identity, wire_name, expected, result)
         return result
 
     def summary(self):
