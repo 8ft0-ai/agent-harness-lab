@@ -264,3 +264,11 @@ class LivePairTests(unittest.TestCase):
         self.assertEqual(receipt["reason"],"prompt_variant_live_not_authorised")
         self.assertFalse(receipt["approval_consumed"])
         self.assertEqual(receipt["provider_calls"],0)
+
+    def test_revision_variant_cannot_construct_default_network_opener(self):
+        with patch.object(provider,"build_opener") as default:
+            with self.assertRaisesRegex(qualify.Blocked,"^prompt_variant_live_not_authorised$"):
+                provider.MatchedProvider(KEY,route_verified=True,prompt_variant=provider.REVISION_CHECK_PROMPT)
+            default.assert_not_called()
+            provider.MatchedProvider(KEY,route_verified=True)
+            default.assert_called_once()

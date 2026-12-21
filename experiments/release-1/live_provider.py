@@ -127,6 +127,8 @@ class MatchedProvider:
             raise Blocked("dedicated_key_invalid")
         if prompt_variant not in (BASELINE_PROMPT,REVISION_CHECK_PROMPT):
             raise Blocked("prompt_variant_unknown")
+        if prompt_variant==REVISION_CHECK_PROMPT and opener is None:
+            raise Blocked("prompt_variant_live_not_authorised")
         self._prompt_variant=prompt_variant
         self._key=key
         self._opener=opener if opener is not None else build_opener(ProxyHandler({}),NoRedirect())

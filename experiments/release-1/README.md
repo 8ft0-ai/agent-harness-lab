@@ -150,6 +150,7 @@ are unchanged. Baseline request bytes remain unchanged.
 Mock tests compare synthetic stale and matching approvals to verify where the
 clause appears and that the two inputs stay distinct. These are wire controls,
 not evidence of prompt effectiveness or a new acceptance outcome on RELEASE-1.
-The live entry point explicitly rejects the opt-in variant before admission;
+The live entry point explicitly rejects the opt-in variant before admission,
+and the provider adapter rejects it without an injected offline test opener;
 only a separately recorded authorisation and exact review can enable a future
 comparison. Do not use the baseline approval for that comparison.
