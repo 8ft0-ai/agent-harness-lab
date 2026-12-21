@@ -1,9 +1,16 @@
 """No provider calls. The opener and credentials are synthetic."""
+import concurrent.futures
+import io
 import json
+import os
+import subprocess
+import tempfile
+import threading
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
+from contextlib import redirect_stdout
 
 DIR=Path(__file__).resolve().parents[1]/"experiments/release-1"
 sys.path.insert(0,str(DIR))
@@ -110,3 +117,94 @@ class LivePairTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 live_pair.main(["--agent-eval","a","--home-infra","i","--scratch","s"])
         run.assert_not_called()
+
+    def test_one_use_atomic_race_survives_failure_and_revision_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home=Path(directory)
+            binding={"approval":live_pair.APPROVAL_URL,"head":"a"*40,"tree":"b"*40}
+            barrier=threading.Barrier(8)
+            def claim(_):
+                barrier.wait(timeout=5)
+                try:
+                    live_pair.consume_approval(home,binding,uid=os.getuid())
+                    return "consumed"
+                except live_pair.GateBlocked as exc:
+                    return str(exc)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as workers:
+                result=list(workers.map(claim,range(8)))
+            self.assertEqual(result.count("consumed"),1)
+            self.assertEqual(result.count("approval_already_consumed"),7)
+            marker=home/live_pair.APPROVAL_STORE/(live_pair.AUTHORITY+".consumed")
+            self.assertEqual(json.loads(marker.read_text()),binding)
+            self.assertEqual(marker.stat().st_mode & 0o777,0o600)
+            with self.assertRaisesRegex(live_pair.GateBlocked,"^approval_already_consumed$"):
+                live_pair.consume_approval(home,dict(binding,head="c"*40),uid=os.getuid())
+
+    def test_symlink_wrong_owner_and_nonprivate_store_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent=Path(directory)
+            home=parent/"home"
+            home.mkdir(mode=0o700)
+            store=home/live_pair.APPROVAL_STORE
+            store.symlink_to(parent,target_is_directory=True)
+            with self.assertRaisesRegex(live_pair.GateBlocked,"^approval_store_unavailable$"):
+                live_pair.consume_approval(home,{},uid=os.getuid())
+            store.unlink()
+            store.mkdir(mode=0o755)
+            with self.assertRaisesRegex(live_pair.GateBlocked,"^approval_store_unsafe$"):
+                live_pair.consume_approval(home,{},uid=os.getuid())
+            store.chmod(0o700)
+            with self.assertRaisesRegex(live_pair.GateBlocked,"^approval_store_unsafe$"):
+                live_pair.consume_approval(home,{},uid=os.getuid()+1)
+            (store/(live_pair.AUTHORITY+".consumed")).symlink_to(parent/"nonexistent")
+            with self.assertRaisesRegex(live_pair.GateBlocked,"^approval_already_consumed$"):
+                live_pair.consume_approval(home,{},uid=os.getuid())
+
+    def test_exact_source_rejects_dirty_and_hidden_worktree_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base=Path(directory)
+            source=base/"experiments/release-1"
+            source.mkdir(parents=True)
+            code=source/"live_pair.py"
+            code.write_text("reviewed\n")
+            (base/".gitignore").write_text("shadow.py\n")
+            def git(*args):
+                return subprocess.check_output(["/usr/bin/git","-C",directory,*args],stderr=subprocess.DEVNULL).strip().decode()
+            git("init","-q")
+            git("add",".")
+            git("-c","user.name=test","-c","user.email=test@example.invalid","commit","-qm","fixture")
+            head,tree=git("rev-parse","HEAD"),git("rev-parse","HEAD^{tree}")
+            self.assertEqual(live_pair.checked_revision(source,head,tree)["head"],head)
+            with self.assertRaisesRegex(live_pair.GateBlocked,"^reviewed_source_identity_mismatch$"):
+                live_pair.checked_revision(source,head,"c"*40)
+            code.write_text("dirty\n")
+            with self.assertRaisesRegex(live_pair.GateBlocked,"^reviewed_source_dirty$"):
+                live_pair.checked_revision(source,head,tree)
+            git("update-index","--assume-unchanged",str(code.relative_to(base)))
+            with self.assertRaisesRegex(live_pair.GateBlocked,"^reviewed_source_dirty$"):
+                live_pair.checked_revision(source,head,tree)
+            code.write_text("reviewed\n")
+            (source/"shadow.py").write_text("ignored\n")
+            with self.assertRaisesRegex(live_pair.GateBlocked,"^reviewed_source_dirty$"):
+                live_pair.checked_revision(source,head,tree)
+
+    def test_entrypoint_consumes_on_cancel_and_rejects_repeat_before_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out=io.StringIO()
+            options=["--agent-eval","a","--home-infra","i","--scratch","s",
+                     "--allow-public-image-pull","--authorise",live_pair.AUTHORITY,
+                     "--reviewed-head","a"*40,"--reviewed-tree","b"*40,
+                     "--confirm-dedicated-free-route"]
+            with patch.object(live_pair,"checked_revision",return_value={}), \
+                 patch.object(live_pair.pwd,"getpwuid") as pw, \
+                 patch.object(live_pair.sys.stdin,"isatty",return_value=True), \
+                 patch.object(live_pair,"run",side_effect=KeyboardInterrupt) as run, redirect_stdout(out):
+                pw.return_value.pw_dir=directory
+                self.assertEqual(live_pair.main(options),2)
+                self.assertEqual(live_pair.main(options),2)
+            run.assert_called_once()
+            first,second=map(json.loads,out.getvalue().splitlines())
+            self.assertEqual(first["reason"],"owner_cancelled")
+            self.assertTrue(first["approval_consumed"])
+            self.assertEqual(second["reason"],"approval_already_consumed")
+            self.assertEqual(second["provider_calls"],0)

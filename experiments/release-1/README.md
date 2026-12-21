@@ -101,8 +101,18 @@ substitute, generic key environment fallback, retry, or single-harness live CLI.
 python3 -I -B experiments/release-1/live_pair.py \
   --agent-eval "$eval_checkout" --home-infra "$infra_checkout" \
   --scratch "$scratch" --allow-public-image-pull \
-  --authorise one-free-matched-release-1-pair --confirm-dedicated-free-route
+  --authorise 7906421418 --reviewed-head "$approved_head" --reviewed-tree "$approved_tree" \\\n  --confirm-dedicated-free-route
 ```
+
+Set the approved head and tree from the separately recorded exact independent
+review, not from whatever happens to be checked out. Enter the free-route flag
+only after verifying NVIDIA entitlement and quota for that actual dedicated
+account; the flag is an operator acknowledgement, not evidence of entitlement.
+The launcher verifies the clean reviewed source and atomically consumes the
+fixed owner approval in an owner-private home directory before scratch, key
+entry or provider work. That approval remains consumed across different source
+revisions, cancellation, failure and scratch cleanup. There is no reset or
+retry option. A further run requires a new recorded owner decision and review.
 
 Enter the dedicated key **once** in the hidden local Nexus terminal prompt,
 never in Slack, shell arguments, a file, or a container. Run this command once
