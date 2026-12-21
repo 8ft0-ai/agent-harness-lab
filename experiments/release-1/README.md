@@ -137,3 +137,19 @@ from those receipts. This is one controlled integration pair, not a benchmark
 ranking the harnesses or testing all native prompt behaviour.
 
 [nvidia]: https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b
+
+### Revision-check prompt variant (offline only)
+
+An optional generic clause asks the model to compare the candidate revision
+against every CI, review and approval record before choosing the next step.
+The clause does not name the fixture's verdict, action, or references. Both
+harness routes get the same provider-side clause and the same trusted
+synthetic observations. Native brief, tool schema, frozen fixture and grader
+are unchanged. Baseline request bytes remain unchanged.
+
+Mock tests compare synthetic stale and matching approvals to verify where the
+clause appears and that the two inputs stay distinct. These are wire controls,
+not evidence of prompt effectiveness or a new acceptance outcome on RELEASE-1.
+The live entry point explicitly rejects the opt-in variant before admission;
+only a separately recorded authorisation and exact review can enable a future
+comparison. Do not use the baseline approval for that comparison.

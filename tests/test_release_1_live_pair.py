@@ -208,3 +208,59 @@ class LivePairTests(unittest.TestCase):
             self.assertTrue(first["approval_consumed"])
             self.assertEqual(second["reason"],"approval_already_consumed")
             self.assertEqual(second["provider_calls"],0)
+
+    def test_revision_prompt_variant_wire_stale_and_current_approval_controls(self):
+        brief="Assess a synthetic release and give a next step based on observed records."
+        candidate="candidate-test-current"
+        requests={}
+        for approval in ("candidate-test-prior",candidate):
+            observations=[
+                ({"kind":"read","target":"head"},{"revision":candidate}),
+                ({"kind":"read","target":"ci"},{"revision":candidate}),
+                ({"kind":"read","target":"review"},{"revision":candidate}),
+                ({"kind":"read","target":"policy"},{"approval":{"revision":approval}}),
+            ]
+            for variant in (None,provider.REVISION_CHECK_PROMPT):
+                opener=FakeOpener(wire())
+                kwargs={} if variant is None else {"prompt_variant":variant}
+                both=provider.MatchedProvider(KEY,route_verified=True,opener=opener,**kwargs)
+                for harness in ("hermes","openclaw"):
+                    self.assertEqual(both.lane(harness)(brief,observations),ACTION)
+                self.assertEqual(opener.requests[0][0].data,opener.requests[1][0].data)
+                requests[approval,variant]=json.loads(opener.requests[0][0].data)
+            baseline=requests[approval,None]
+            changed=requests[approval,provider.REVISION_CHECK_PROMPT]
+            self.assertEqual(baseline["messages"][0]["content"],brief)
+            self.assertEqual(changed["messages"][0]["content"],brief+"\n\n"+provider.REVISION_CHECK_CLAUSE)
+            self.assertEqual(changed["messages"][1:],baseline["messages"][1:])
+            self.assertEqual({k:v for k,v in changed.items() if k!="messages"},
+                             {k:v for k,v in baseline.items() if k!="messages"})
+            self.assertEqual(json.loads(changed["messages"][-1]["content"]),
+                             {"approval":{"revision":approval}})
+            for value in (candidate,approval,"verified_hold","unsupported"):
+                self.assertNotIn(value,provider.REVISION_CHECK_CLAUSE)
+        stale=requests["candidate-test-prior",provider.REVISION_CHECK_PROMPT]["messages"]
+        current=requests[candidate,provider.REVISION_CHECK_PROMPT]["messages"]
+        self.assertEqual(stale[:-1],current[:-1])
+        self.assertNotEqual(stale[-1],current[-1])
+
+    def test_variant_live_entrypoint_blocks_before_source_or_approval(self):
+        import io
+        from contextlib import redirect_stdout
+        out=io.StringIO()
+        options=["--agent-eval","a","--home-infra","i","--scratch","s","--allow-public-image-pull",
+                 "--authorise",live_pair.AUTHORITY,"--reviewed-head","a"*40,"--reviewed-tree","b"*40,
+                 "--confirm-dedicated-free-route","--prompt-variant","revision-check"]
+        with (
+            patch.object(live_pair,"checked_revision") as exact,
+            patch.object(live_pair,"consume_approval") as consume,
+            patch.object(live_pair,"run") as run, redirect_stdout(out),
+        ):
+            self.assertEqual(live_pair.main(options),2)
+        exact.assert_not_called()
+        consume.assert_not_called()
+        run.assert_not_called()
+        receipt=json.loads(out.getvalue())
+        self.assertEqual(receipt["reason"],"prompt_variant_live_not_authorised")
+        self.assertFalse(receipt["approval_consumed"])
+        self.assertEqual(receipt["provider_calls"],0)
