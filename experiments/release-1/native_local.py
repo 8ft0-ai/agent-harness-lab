@@ -16,7 +16,6 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 REQUEST_MAX = 65536
 MODEL = "release-1-scripted-local"
-VER = {"hermes":"1.0.7","openclaw":"2026.12.13"}
 
 
 def encoded(value):
@@ -224,6 +223,14 @@ def profile(harness, home, work, port, token):
                "--model",model_ref,"--code-mode","direct","--json"], env
 
 
+def version_verified(harness, text):
+    patterns = {
+        "hermes": rb"^Hermes Agent v1\.0\.7(?:[ \t]|$)",
+        "openclaw": rb"^OpenClaw 2026\.12\.13(?:[ \t]|$)",
+    }
+    return re.search(patterns[harness], text, re.M) is not None
+
+
 def main(harness):
     if os.getuid() == 0 or {name for _, name in socket.if_nameindex()} != {"lo"}:
         return 2
@@ -243,7 +250,7 @@ def main(harness):
         env.update(HOME=str(home), TMPDIR=str(home), LANG="C.UTF-8", TERM="dumb", NO_PROXY="127.0.0.1,localhost")
         check = subprocess.run(version,env=env,cwd=work,timeout=15,stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
-        if check.returncode or not re.search(rb"\b" + VER[harness].encode().replace(b".",rb"\.") + rb"\b",check.stdout):
+        if check.returncode or not version_verified(harness,check.stdout):
             return 2
         prompt = exchange({"op":"ready"})["brief"]
         worker = Thread(target=server.serve_forever,kwargs={"poll_interval":0.05})

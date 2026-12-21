@@ -150,3 +150,9 @@ class NativeWireTests(unittest.TestCase):
             self.assertEqual(config["args"][-2:],["--stdio","32109"])
             self.assertEqual(config["env"],{"RELEASE_LOCAL_TOKEN":"fixture-transport-token"})
             self.assertNotIn("fixture-transport-token",config["args"])
+
+    def test_hermes_native_version_prefix_matches_pinned_banner(self):
+        self.assertTrue(local.version_verified("hermes",b"Hermes Agent v1.0.7 (2026.12.13)\n"))
+        self.assertFalse(local.version_verified("hermes",b"Hermes Agent v1.0.70\n"))
+        self.assertFalse(local.version_verified("hermes",b"prefix Hermes Agent v1.0.7\n"))
+        self.assertTrue(local.version_verified("openclaw",b"OpenClaw 2026.12.13 (tag)\n"))
