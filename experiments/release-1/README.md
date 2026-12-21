@@ -91,33 +91,44 @@ it does not change Agent Eval, the #114 launchers, the oracle, or either
 harness’s native tool surface. Use the same pinned checkouts and private empty
 scratch as the offline lane. Require exact-head independent review, qualified
 offline receipts and one recorded owner approval for this pair. Before running,
-the owner verifies that their fresh, dedicated NVIDIA test credential is
+the owner verifies that the existing dedicated NVIDIA test credential is
 eligible for the explicit [Nemotron Lightning route][nvidia] at no cost and has
 headroom for at most 16 calls. Do not use experimental production credentials,
 or a free-looking route without verified account eligibility. There is no paid
 substitute, generic key environment fallback, retry, or single-harness live CLI.
 
 ```sh
-python3 -I -B experiments/release-1/live_pair.py \
+/usr/bin/python3 -I -B "$reviewed_checkout/experiments/release-1/live_pair.py" \
   --agent-eval "$eval_checkout" --home-infra "$infra_checkout" \
   --scratch "$scratch" --allow-public-image-pull \
-  --authorise 7906421418 --reviewed-head "$approved_head" --reviewed-tree "$approved_tree" \\\n  --confirm-dedicated-free-route
+  --authorise 7906421418 --reviewed-head "$approved_head" --reviewed-tree "$approved_tree" \
+  --confirm-dedicated-free-route
 ```
+
+The launcher uses the designated Nexus owner account (`jan`) and its dedicated encrypted test credential
+at `~/.config/credstore.encrypted/harness-lab-release-1-nvidia.cred`.
+The encrypted file must be user-bound, private, and have the matching
+authenticated internal name `harness-lab-release-1-nvidia`.
+Verify the actual mapping on Nexus before launch; the implementation does not
+assume a test-labelled credential lives in the invoking account's store.
+Do not repurpose shared production credentials. This uses the existing
+systemd-creds host-local mechanism, with direct user decrypt into a private
+anonymous pipe, not the user-manager credential loader (which could not
+load even the synthetic encrypted credential on this host). No key input,
+plaintext file, credential environment, shell interpolation, or native
+container credential delivery is used.
 
 Set the approved head and tree from the separately recorded exact independent
 review, not from whatever happens to be checked out. Enter the free-route flag
 only after verifying NVIDIA entitlement and quota for that actual dedicated
 account; the flag is an operator acknowledgement, not evidence of entitlement.
-The launcher verifies the clean reviewed source and atomically consumes the
-fixed owner approval in an owner-private home directory before scratch, key
-entry or provider work. That approval remains consumed across different source
-revisions, cancellation, failure and scratch cleanup. There is no reset or
-retry option. A further run requires a new recorded owner decision and review.
+The launcher binds the clean reviewed source and atomically consumes the
+fixed owner approval before inference or reading the credential value.
+The approval remains consumed across revisions, cancellation, failure and
+scratch cleanup. No earlier spent approval is reactivated. There is no reset
+or retry option. A later attempt needs a new recorded decision and review.
 
-Enter the dedicated key **once** in the hidden local Nexus terminal prompt,
-never in Slack, shell arguments, a file, or a container. Run this command once
-for the approved pair. The owner process alone holds the secret. Both native
-clients continue speaking only to their private loopback stub. The host uses
+Both native clients continue speaking only to their private loopback stub. The host uses
 the same fixed model/endpoint, direct-answer settings, zero temperature and
 synthetic tool contract in both lanes. Each upstream request is rebuilt solely
 from the synthetic brief and authenticated, model-visible tool observations;
