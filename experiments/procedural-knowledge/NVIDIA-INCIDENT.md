@@ -1,0 +1,7 @@
+# Offline transport incident (PR #35)
+
+A legacy direct-mock compatibility check mistakenly sent one **confirmed** HTTPS request to the pinned NVIDIA Chat Completions endpoint. The retained [sanitised journal-derived receipt](nvidia-offline-incident.json) identifies the exact candidate and body hash. The response was HTTP 401. No inference, settlement, usage measurement, retry, fallback, or successful provider access was observed. Billing was not independently checked. The request contained the synthetic public catalogue case, its curated direct procedure and stock Pi protocol metadata, not a real credential or private research data.
+
+An earlier legacy checker on the predecessor candidate failed the same accounting assertion and removed its scratch receipt, so one additional rejected attempt is possible but cannot be verified. Neither direct-mock invocation accessed the dedicated credential.
+
+A Python accumulator reused the credential variable name after cell 1. On the next legacy-mock cell that metric label was mistaken for a relay credential, and the relay had a default real HTTPS constructor. Both preconditions were removed: offline mode cannot select the real constructor, the factory is explicit, and offline execution refuses to start without a kernel loopback-only parent network namespace in addition to the per-cell sandbox. The exact live route remains gated separately by Nexus account, approved exact receipt and the fixed durable trial claim. This incident did not confer, use, or replace any live launch authority.

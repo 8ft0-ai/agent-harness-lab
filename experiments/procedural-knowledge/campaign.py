@@ -24,7 +24,7 @@ SOURCE_PATHS = (
     "README.md", "CAMPAIGN.md", "SKILL.md", "prompt.txt", "fixtures.json", "oracle.json",
     "manifest.json", "grade.py", "qualify.mjs", "qualify.sh", "freeze.sha256", "campaign-freeze.sha256",
     "campaign.py", "campaign-cell.mjs", "campaign-check.py", "NVIDIA.md",
-    "nvidia_relay.py", "nvidia_relay_mock.py", "nvidia-check.py",
+    "nvidia_relay.py", "nvidia_relay_mock.py", "nvidia-check.py", "NVIDIA-INCIDENT.md", "nvidia-offline-incident.json",
 )
 GOVERNING_PATHS = ("AGENTS.md", "SECURITY.md", "harnesses/pi/npm/package.json", "harnesses/pi/npm/package-lock.json")
 
@@ -349,6 +349,8 @@ def execute(args):
     credential = None
     synthetic_factory = None
     if mode == "LIVE":
+        if socket.gethostname() != "nexus" or {name for _, name in socket.if_nameindex()} == {"lo"}:
+            raise ValueError("live launch requires the exact Nexus host outside offline qualification")
         home = relay.owner_home()
         if state != home / ".local" / "state" / "agent-harness-lab" / "pi32-live" \
                 or args.approval.absolute() != state / "approval.json":

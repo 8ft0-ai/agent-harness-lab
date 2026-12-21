@@ -1,0 +1,27 @@
+{
+  "kind": "pi32-offline-transport-incident-v1",
+  "confirmed": {
+    "candidate": "d9fd3c26057a25c7965ca5ef79e291054a37378f",
+    "mode": "OFFLINE_SYNTHETIC",
+    "endpoint": "https://integrate.api.nvidia.com/v1/chat/completions",
+    "trial": "catalog-rollout",
+    "arm": "B",
+    "cell": 2,
+    "admitted_requests": 1,
+    "host_egress_opened": 1,
+    "http_status": 401,
+    "settled": 0,
+    "provider_usage": null,
+    "retry_or_fallback": false,
+    "request_body_bytes": 3451,
+    "request_body_sha256": "e1f35708f9f743b502fda3243b670017a1e6040de663b3bec01f15e790fd6782",
+    "downstream_unrun": 22,
+    "credential_source_accessed": false,
+    "authorization_value": "nonsecret metric label, not an NVIDIA key"
+  },
+  "possible_unconfirmed": {
+    "candidate": "66503423cbe147c5c2348414a74d6456574edd1d",
+    "maximum_additional_attempts": 1,
+    "reason": "same first-cell variable collision, legacy checker stopped on accounting mismatch, temporary receipt removed"
+  }
+}

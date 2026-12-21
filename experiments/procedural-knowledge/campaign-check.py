@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import socket
 import subprocess
 import sys
 from collections import Counter
@@ -208,6 +209,8 @@ def qualify_hidden_edit(runtime, head, scratch):
 
 
 def main():
+    if {name for _, name in socket.if_nameindex()} != {"lo"}:
+        raise SystemExit("qualification parent requires a kernel loopback-only network namespace")
     p = argparse.ArgumentParser()
     p.add_argument("--runtime", type=Path, required=True)
     p.add_argument("--expected-head", required=True)
