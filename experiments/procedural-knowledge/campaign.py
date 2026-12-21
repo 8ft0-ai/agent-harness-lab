@@ -1,0 +1,328 @@
+"""Source-bound Pi launcher. Only an offline mock transport is installed."""
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+from collections import defaultdict
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+
+import grade
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+MODE = "OFFLINE_SYNTHETIC"
+LOCK = "086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f"
+PACKAGE = "d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff"
+SCENARIOS = ("normal", "quota", "timeout", "usage", "identity", "route", "cap", "length")
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha(path):
+    return digest(path.read_bytes())
+
+
+def canonical(obj):
+    return (json.dumps(obj, separators=(",", ":"), sort_keys=True) + "\n").encode()
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(REPO), *args], text=True).strip()
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def save(path, obj):
+    with path.open("xb") as f:
+        f.write(canonical(obj))
+        f.flush()
+        os.fsync(f.fileno())
+    sync_directory(path.parent)
+
+
+def private_state(path):
+    path = path.absolute()
+    s = path.lstat()
+    if path.resolve() != path or not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o077:
+        raise ValueError("state must be an owner-only physical directory")
+    return path
+
+
+def claim(state, binding):
+    key = digest(canonical(binding))
+    run = state / key
+    try:
+        run.mkdir(mode=0o700)
+    except FileExistsError:
+        raise ValueError("one-shot binding already claimed; no replay") from None
+    sync_directory(state)
+    save(run / "binding.json", binding)
+    return run
+
+
+def source_bound(head):
+    if len(head) != 40 or git("rev-parse", "HEAD") != head or git("status", "--porcelain"):
+        raise ValueError("use a clean checkout of the exact authorised test head")
+    for name in ("freeze.sha256", "campaign-freeze.sha256"):
+        subprocess.run(["sha256sum", "--check", "--status", str(HERE / name)], cwd=REPO, check=True)
+    return {name: sha(HERE / name) for name in ("freeze.sha256", "campaign-freeze.sha256", "manifest.json")}
+
+
+def runtime_path(raw):
+    runtime = raw.resolve(strict=True)
+    if sha(runtime / "package.json") != PACKAGE or sha(runtime / "package-lock.json") != LOCK:
+        raise ValueError("Pi dependency archive manifests differ")
+    cli = Path(shutil.which("node")).resolve()
+    if subprocess.check_output([cli, "--version"], text=True).strip() != "v24.24.0":
+        raise ValueError("unexpected Node runtime")
+    if grade.load_json(runtime / "node_modules/@earendil-works/pi-coding-agent/package.json")["version"] != "1.8.0":
+        raise ValueError("unexpected Pi runtime")
+    return runtime, cli
+
+
+def receipt_rows(path):
+    if not path.exists():
+        return [], False
+    rows = []
+    corrupt = False
+    for line in path.read_bytes().splitlines(keepends=True):
+        try:
+            if not line.endswith(b"\n"):
+                raise ValueError("partial journal line")
+            row = json.loads(line, object_pairs_hook=grade.unique_object)
+            if row["seq"] != len(rows) + 1:
+                raise ValueError("journal sequence")
+            rows.append(row)
+        except (KeyError, ValueError, TypeError):
+            corrupt = True
+            break  # retain the durable verified prefix, never invent the suffix
+    return rows, corrupt
+
+
+def reconcile(rows, breaker):
+    """Reconcile trusted durable admissions, provider-reported and settled usage."""
+    by_kind = defaultdict(dict)
+    bad = False
+    for row in rows:
+        event = row["event"]
+        if event not in ("admitted", "mock_received", "http", "usage", "settled"):
+            if event not in ("start", "stop", "tool", "cleanup"):
+                bad = True
+            continue
+        n = row.get("request")
+        if type(n) is not int or n < 1 or n in by_kind[event]:
+            bad = True
+            continue
+        if event != "admitted" and n not in by_kind["admitted"]:
+            bad = True
+        by_kind[event][n] = row
+    admissions = by_kind["admitted"]
+    physical = by_kind["mock_received"]
+    usage = by_kind["usage"]
+    settled = by_kind["settled"]
+    reservation = breaker["per_request_output_tokens"]
+    bad |= list(admissions) != list(range(1, len(admissions) + 1))
+    bad |= len(admissions) > breaker["per_session_requests"]
+    bad |= any(r["reserved"] != reservation or not 0 < r["bytes"] <= breaker["per_request_body_bytes"]
+               for r in admissions.values())
+    ids = {r["responseId"] for r in usage.values()}
+    bad |= len(ids) != len(usage)
+    bad |= any(n not in physical or by_kind["http"].get(n, {}).get("status") != 200
+               or not 0 <= r["input"] or not 0 <= r["output"] <= reservation for n, r in usage.items())
+    bad |= any(n not in usage or r["responseId"] != usage[n]["responseId"] for n, r in settled.items())
+    tools = sum(x["event"] == "tool" for x in rows)
+    cleanup = len(rows) > 0 and rows[-1]["event"] == "cleanup" and rows[-1].get("ok") is True
+    return ({
+        "admitted": len(admissions), "mock_received": len(physical), "reported": len(usage),
+        "settled": len(settled), "unsettled": len(admissions) - len(settled),
+        "unknown_usage": len(admissions) - len(usage),
+        "reserved_output": sum(x["reserved"] for x in admissions.values()),
+        "reported_input": sum(x["input"] for x in usage.values()),
+        "reported_output": sum(x["output"] for x in usage.values()),
+        "settled_input": sum(usage[n]["input"] for n in settled if n in usage),
+        "settled_output": sum(usage[n]["output"] for n in settled if n in usage),
+        "tools": tools, "cleanup": cleanup, "inconsistent": bool(bad),
+    }, ids)
+
+
+def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout):
+    cell = run / f"{idx:02d}"
+    cell.mkdir(mode=0o700)
+    policy = manifest["breaker_plan"]
+    task_bytes = canonical(task)
+    with TemporaryDirectory(prefix="cell-input-", dir=run) as staging:
+        staged = Path(staging)
+        (staged / "task.json").write_bytes(task_bytes)
+        prompt = (HERE / "prompt.txt").read_bytes()
+        skill = (HERE / "SKILL.md").read_bytes()
+        first, _, body = skill.split(b"---\n", 2)
+        if first or not body:
+            raise ValueError("unexpected skill format")
+        rendered = prompt + b"\n" + body if arm == "B" else prompt
+        (staged / "prompt.txt").write_bytes(rendered)
+        if arm == "C":
+            (staged / "SKILL.md").write_bytes(skill)
+        (staged / "config.json").write_bytes(canonical({
+            "arm": arm, "index": idx, "task": task["id"], "fault": fault,
+            "breaker": policy, "task_sha256": digest(task_bytes),
+            "prompt_sha256": digest(rendered), "skill_sha256": digest(skill) if arm == "C" else None,
+        }))
+        cmd = [
+            "bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+            "--setenv", "HOME", "/tmp/home", "--setenv", "XDG_CONFIG_HOME", "/tmp/home/.config",
+            "--setenv", "PI_CODING_AGENT_DIR", "/tmp/home/.pi/agent",
+            "--ro-bind", "/usr/lib", "/usr/lib", "--symlink", "usr/lib", "/lib",
+            "--ro-bind", "/usr/lib64", "/usr/lib64", "--symlink", "usr/lib64", "/lib64",
+            "--ro-bind", str(node), "/node", "--dev", "/dev", "--proc", "/proc",
+            "--tmpfs", "/tmp", "--dir", "/tmp/home",
+            "--ro-bind", str(rt / "node_modules"), "/probe/node_modules",
+            "--ro-bind", str(HERE / "campaign-cell.mjs"), "/probe/campaign-cell.mjs",
+            "--ro-bind", str(staged), "/input/cell",
+            "--symlink", "cell/config.json", "/input/config.json",
+            "--symlink", "cell/task.json", "/input/task.json",
+            "--bind", str(cell), "/evidence",
+            "--chdir", "/tmp", "/node", "/probe/campaign-cell.mjs", "--offline-cell",
+        ]
+        process_fault = None
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=outer_timeout, check=True)
+            result = json.loads(proc.stdout, object_pairs_hook=grade.unique_object)
+        except subprocess.TimeoutExpired:
+            process_fault, result = "supervisor_timeout", {}
+        except (subprocess.CalledProcessError, ValueError):
+            process_fault, result = "sandbox_or_protocol", {}
+    journal, corrupt = receipt_rows(cell / "requests.jsonl")
+    meter, ids = reconcile(journal, policy)
+    meter["ledger_complete"] = not corrupt and not meter["inconsistent"] and meter["cleanup"]
+    starts = [r for r in journal if r["event"] == "start"]
+    valid_start = len(starts) == 1 and starts[0]["arm"] == arm and starts[0]["task"] == task["id"] \
+        and starts[0]["index"] == idx and starts[0]["session"] == result.get("session") \
+        and starts[0]["taskSha256"] == digest(task_bytes) and starts[0]["promptSha256"] == digest(rendered) \
+        and starts[0]["skillSha256"] == (digest(skill) if arm == "C" else None)
+    status = result.get("status")
+    if process_fault:
+        status, result = "no_score", {"reason": process_fault}
+    elif corrupt or meter["inconsistent"] or not meter["cleanup"] or not valid_start \
+            or status not in ("complete", "limited", "no_score") \
+            or (status != "no_score" and (meter["unsettled"] or meter["admitted"] != meter["mock_received"])):
+        status, result = "no_score", {"reason": "inconsistent_or_incomplete_journal"}
+    known = status != "no_score" and not meter["unsettled"]
+    out = {
+        "task": task["id"], "arm": arm, "status": status, "reason": result.get("reason"),
+        "answer": result.get("answer"), "input": meter["reported_input"] if known else None,
+        "output": meter["reported_output"] if known else None,
+        "active_ms": result.get("active_ms"), "tools": meter["tools"] if journal else None,
+        "task_read_before_final": result.get("task_read_before_final"),
+        "native_skill_body_delivered": result.get("native_skill_body_delivered"),
+        "native_skill_catalogued": result.get("native_skill_catalogued"),
+        "native_skill_invocations": result.get("native_skill_invocations"),
+        "session": result.get("session"), "meter": meter,
+    }
+    return cell, out, ids
+
+
+def execute(args):
+    runtime, node = runtime_path(args.runtime)
+    bind_hashes = source_bound(args.expected_head)
+    manifest = grade.load_json(HERE / "manifest.json")
+    if manifest["status"] != "HOLD_NOT_AUTHORISED" or manifest["provider"]["expenditure_aud"] != 0 \
+            or manifest["provider"]["paid_fallback"] or manifest["provider"]["route"] \
+            != "https://integrate.api.nvidia.com/v1/chat/completions" \
+            or manifest["provider"]["model"] != "nvidia/nemotron-3.5-lightning-30b-a3b":
+        raise ValueError("unexpected prospective experiment identity")
+    state = private_state(args.state)
+    order, oracle, fixtures = grade.setup()
+    binding = dict(mode=MODE, candidate=args.expected_head, sources=bind_hashes,
+                   scenario=args.scenario, dependency_lock=LOCK, planned_cells=len(order))
+    run = claim(state, binding)
+    records = []
+    totals = defaultdict(int)
+    limiter = manifest["breaker_plan"]
+    t0 = monotonic()
+    stop = None
+    session_ids = set()
+    response_ids = set()
+    for idx, (task, arm) in enumerate(order, start=1):
+        elapsed = (monotonic() - t0) * 1000
+        if not stop and (elapsed >= limiter["no_new_cell_after_ms"]
+                         or totals["admitted"] + limiter["per_session_requests"] > limiter["maximum_admitted_requests"]
+                         or totals["reserved_output"] + limiter["per_session_requests"]
+                         * limiter["per_request_output_tokens"] > limiter["maximum_reserved_output_tokens"]):
+            stop = "campaign_admission_limit"
+        if stop:
+            records.append(dict(task=task, arm=arm, status="unrun", reason=stop, answer=None,
+                                input=None, output=None, active_ms=None, tools=None))
+            continue
+        try:
+            scenario = args.scenario if idx == 2 and args.scenario != "normal" else "none"
+            remaining = limiter["including_final_cell_backstop_ms"] - elapsed
+            cell, row, ids = execute_cell(run, idx, fixtures[task], arm, scenario, runtime, node, manifest,
+                                         min(remaining, limiter["per_session_timeout_ms"] + 1000) / 1000)
+            if ids & response_ids or row["session"] is not None and row["session"] in session_ids:
+                row.update(status="no_score", reason="duplicate_campaign_identity", answer=None,
+                           input=None, output=None, task_read_before_final=None)
+            save(cell / "terminal.json", row)
+        except (KeyError, TypeError, ValueError, OSError):
+            # Invalid terminal resources cannot be imputed as zero. Retain raw
+            # journal in the private one-shot claim for manual reconciliation.
+            row = dict(task=task, arm=arm, status="no_score", reason="unreconciled_cell",
+                       answer=None, input=None, output=None, active_ms=None, tools=None, session=None,
+                       meter={"inconsistent": True, "cleanup": False})
+            ids = set()
+        if row["session"] is not None:
+            session_ids.add(row["session"])
+        response_ids.update(ids)
+        for key, value in row["meter"].items():
+            if type(value) is int:
+                totals[key] += value
+        records.append(row)
+        if row["status"] == "no_score":
+            stop = row["reason"]
+    if len(records) != len(order) or len({(x["task"], x["arm"]) for x in records}) != len(order):
+        raise ValueError("incomplete terminal accounting")
+    if totals["admitted"] > limiter["maximum_admitted_requests"] \
+            or totals["reserved_output"] > limiter["maximum_reserved_output_tokens"]:
+        stop = "campaign_budget_overrun"
+    report = grade.grade(records, order, oracle, fixtures)
+    all_started_ledgers_reconciled = all(row.get("meter", {}).get("ledger_complete") is True
+                                         for row in records if row["status"] != "unrun")
+    meta = dict(mode=MODE, binding=binding, records=records, totals=totals, report=report,
+                all_started_ledgers_reconciled=all_started_ledgers_reconciled,
+                reported_usage_complete=all_started_ledgers_reconciled and not totals["unknown_usage"],
+                state="stopped" if stop else "closed", reason=stop,
+                billing_verified=False, raw_provider_text_retained=False)
+    save(run / "closeout.json", meta)
+    print(json.dumps(dict(run=run.name, state=meta["state"], reason=stop)))
+    return 2 if stop else 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--offline", action="store_true", required=True)
+    parser.add_argument("--runtime", type=Path, required=True)
+    parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--expected-head", required=True)
+    parser.add_argument("--scenario", choices=SCENARIOS, default="normal")
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        return execute(args)
+    except (ValueError, OSError, subprocess.CalledProcessError) as e:
+        parser.exit(3, f"not launched: {e}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
