@@ -1,13 +1,23 @@
 """Host-side scripted model and one synthetic tool. No network client or execution API."""
 from __future__ import annotations
 
+from datetime import date
+from hashlib import sha256
 import json
+import os
+import re
 
 from qualify import Blocked, HARNESSES, ReadOnlyTurn, scripted_action
 
 MODEL = "release-1-scripted-local"
 TOOL = "release_action"
 MODEL_BUDGET = 9
+_TS = re.compile(r"^\[(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{4}-\d{2}-\d{2}) (?:[01]\d|2[0-3]):[0-5]\d UTC\] ",re.ASCII)
+_WEEKDAYS = ("Mon","Tue","Wed","Thu","Fri","Sat","Sun")
+_RUNTIME_FIELDS = ("name","agent","session","sessionUrl","host","repo","os","arch","node",
+                   "active_node","active_node_identity","model","default_model","shell","channel","channel_capabilities")
+_MODEL_REFS = {MODEL, "release-1/"+MODEL}
+
 TOOL_ALIASES = {
     "hermes": frozenset(("mcp__release__release_action",)),
     "openclaw": frozenset(("release__release_action",)),
@@ -26,8 +36,58 @@ TOOL_SCHEMA = {
             "refs": {"type":"array", "maxItems":4, "items":{"type":"string", "maxLength":96}},
         },
     },
-    "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
 }
+
+
+def _runtime(line):
+    if type(line) is not str or not line.startswith("Runtime: ") or len(line)>1024:
+        return False
+    fields=[]
+    for part in line[9:].split(" | "):
+        key,sep,value=part.partition("=")
+        if (not sep or key not in _RUNTIME_FIELDS or (fields and _RUNTIME_FIELDS.index(fields[-1])>=_RUNTIME_FIELDS.index(key))
+            or (key=="os" and value!=f"Linux {os.uname().release} (x64)")
+            or (key in ("model","default_model") and value not in _MODEL_REFS)
+            or (key!="os" and not re.fullmatch(r"[a-zA-Z0-9_.:/@%,+?&=#~-]{1,192}",value))):
+            return False
+        fields.append(key)
+    return "os" in fields and "model" in fields
+
+
+def _timestamp(text):
+    match=_TS.match(text)
+    if match:
+        try:
+            if _WEEKDAYS[date.fromisoformat(match[2]).weekday()]==match[1]:
+                return text[match.end():]
+        except ValueError:
+            pass
+    return text
+
+
+def native_input_matches(harness,messages,expected):
+    users=[m.get("content") for m in messages if m.get("role")=="user"]
+    if len(users)!=1:
+        return False
+    content=users[0]
+    if type(content) is list:
+        if any(type(block) is not dict or set(block)!={"type","text"} or block["type"]!="text"
+               or type(block["text"]) is not str for block in content):
+            return False
+        if len(content)==1:
+            content=content[0]["text"]
+        elif len(content)==2 and harness=="openclaw":
+            return _timestamp(content[0]["text"])==expected and _runtime(content[1]["text"])
+        else:
+            return False
+    if type(content) is not str:
+        return False
+    if harness=="openclaw":
+        content=_timestamp(content)
+        if content.startswith(expected+"\n\n"):
+            return _runtime(content[len(expected)+2:])
+    return content==expected
 
 
 class NativeBroker:
@@ -37,6 +97,10 @@ class NativeBroker:
             raise Blocked("harness_not_allowed")
         self.harness = harness
         self.public = oracle.brief()
+        self.prompt = ("Work only on the synthetic RELEASE-1 fixture. Invoke the advertised local action tool "
+                       "to read each of the four records before submitting a report through that same tool. "
+                       +json.dumps(self.public,separators=(",",":")))
+        self.wire_validated = False
         self.turn = ReadOnlyTurn(oracle)
         self.observed = {}
         self.model_requests = 0
@@ -59,6 +123,10 @@ class NativeBroker:
         messages = body.get("messages")
         if type(messages) is not list or not messages or any(type(x) is not dict for x in messages):
             raise Blocked("model_messages_invalid")
+        if not self.model_requests:
+            if not native_input_matches(self.harness,messages,self.prompt):
+                raise Blocked("native_brief_mismatch")
+            self.wire_validated = True
         if self.model_requests:
             if self.planned is not None or self.pending is None:
                 raise Blocked("native_callback_missing")
@@ -99,7 +167,8 @@ class NativeBroker:
     def summary(self):
         return {"grade":self.turn.grade(), "native_tool_actions":self.turn.actions,
                 "observations":len(self.observed), "model_requests":self.model_requests,
-                "report_observed_by_native":self.done}
+                "report_observed_by_native":self.done,"brief_matched_on_first_request":self.wire_validated,
+                "action_sequence_sha256":self.turn.action_digest()}
 
 
 def tool_result_matches(content, expected):

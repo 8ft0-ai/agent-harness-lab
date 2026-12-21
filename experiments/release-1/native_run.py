@@ -107,15 +107,31 @@ def read(fd, end, cancel):
     raise Blocked("native_frame_limit")
 
 
-def write(fd, response):
+def write(fd, response, end, cancel):
     data=json.dumps(response,separators=(",",":"),ensure_ascii=True).encode("ascii")+b"\n"
-    if len(data)>2048 or os.write(fd,data)!=len(data):
+    if len(data)>2048:
         raise Blocked("native_reply_limit")
+    view=memoryview(data)
+    while view:
+        cancel()
+        remaining=end-time.monotonic()
+        if remaining<=0:
+            raise Blocked("native_deadline")
+        if not select.select([], [fd], [], min(remaining,0.2))[1]:
+            continue
+        try:
+            wrote=os.write(fd,view)
+        except BlockingIOError:
+            continue
+        if wrote <= 0:
+            raise Blocked("native_pipe_closed")
+        view=view[wrote:]
 
 
 def drive(child, broker, cancel, receipt):
     end=time.monotonic()+SECONDS
     r,w=child.stdout.fileno(),child.stdin.fileno()
+    os.set_blocking(w,False)
     ready=False
     for _ in range(MAX_FRAMES):
         frame=read(r,end,cancel)
@@ -123,10 +139,7 @@ def drive(child, broker, cancel, receipt):
         if op=="ready" and not ready and set(frame)=={"op"}:
             ready=True
             receipt["native_stage"]="cli_ready"
-            prompt=("Work only on the synthetic RELEASE-1 fixture. Invoke the advertised local action tool "
-                    "to read each of the four records before submitting a report through that same tool. "
-                    +json.dumps(broker.public,separators=(",",":")))
-            response={"brief":prompt}
+            response={"brief":broker.prompt}
         elif ready and op=="tool_schema" and set(frame)=={"op"}:
             receipt["native_stage"]="tool_schema"
             response={"tools":[TOOL_SCHEMA]}
@@ -140,13 +153,15 @@ def drive(child, broker, cancel, receipt):
             if not frame["native_exit_zero"] or not broker.done:
                 raise Blocked("native_not_complete")
             receipt["native_stage"]="native_result"
-            write(w,{"accepted":True})
+            write(w,{"accepted":True},end,cancel)
             if child.wait(timeout=4)!=0:
                 raise Blocked("native_exit_unverified")
+            if not select.select([r], [], [], 1)[0] or os.read(r, 1) != b"":
+                raise Blocked("native_extra_frame_or_missing_eof")
             return
         else:
             raise Blocked("native_frame_invalid")
-        write(w,response)
+        write(w,response,end,cancel)
     raise Blocked("native_frame_budget")
 
 
@@ -208,6 +223,6 @@ def qualify_native(prep, oracle, scratch, harness):
         prep._daemon=original
         receipt.update(broker.summary(),seconds=round(time.monotonic()-started,3),
                        scratch_removed=lease is not None and not lease.root.exists() and not any(scratch.iterdir()))
-    if not receipt["scratch_removed"]:
+    if not receipt["scratch_removed"] or "reason" in receipt:
         receipt["status"]="blocked"
     return receipt

@@ -1,6 +1,8 @@
 """Protocol-only tests. No native harness, image preparation or provider."""
 import importlib
 import json
+import os
+import time
 from pathlib import Path
 import sys
 import unittest
@@ -10,6 +12,7 @@ sys.path.insert(0, str(DIR))
 try:
     import native_broker as broker
     import native_local as local
+    import native_run
     import qualify as reference
 finally:
     sys.path.remove(str(DIR))
@@ -39,20 +42,20 @@ class ControlOracle:
         return "demo"
 
 
-def model_request(harness, history=()):
+def model_request(harness, history=(), prompt="demo"):
     return {"model":broker.MODEL,"stream":True,
             "tools":[{"type":"function","function":{"name":next(iter(broker.TOOL_ALIASES[harness]))}}],
-            "messages":[{"role":"user","content":"demo"},*history]}
+            "messages":[{"role":"user","content":prompt},*history]}
 
 
 class NativeWireTests(unittest.TestCase):
     def test_broker_requires_real_callback_and_exact_result_for_each_harness(self):
         for harness in reference.HARNESSES:
             state=broker.NativeBroker(ControlOracle(),harness)
-            first=state.complete(model_request(harness))
+            first=state.complete(model_request(harness,prompt=state.prompt))
             self.assertEqual(first["arguments"],{"kind":"read","target":"head"})
             with self.assertRaisesRegex(reference.Blocked,"^native_callback_missing$"):
-                state.complete(model_request(harness))
+                state.complete(model_request(harness,prompt=state.prompt))
             with self.assertRaisesRegex(reference.Blocked,"^native_callback_mismatch$"):
                 state.tool(broker.TOOL,{"kind":"read","target":"ci"})
             result=state.tool(broker.TOOL,first["arguments"])
@@ -83,3 +86,45 @@ class NativeWireTests(unittest.TestCase):
         self.assertEqual(json.loads(call["function"]["arguments"]),action)
         self.assertEqual(json.loads(lines[2][6:])["choices"][0]["finish_reason"],"tool_calls")
         self.assertEqual(lines[4],b"data: [DONE]")
+
+
+    def test_native_pipe_deadline_and_unexpected_frame_fail_closed(self):
+        r,w=os.pipe()
+        try:
+            with self.assertRaisesRegex(reference.Blocked,"^native_deadline$"):
+                native_run.read(r,time.monotonic(),lambda:None)
+            os.write(w,b'["not","a frame"]\n')
+            with self.assertRaisesRegex(reference.Blocked,"^native_frame_invalid$"):
+                native_run.read(r,time.monotonic()+1,lambda:None)
+        finally:
+            os.close(r)
+            os.close(w)
+
+    def test_unified_tool_disallows_client_read_only_replay(self):
+        self.assertFalse(broker.TOOL_SCHEMA["annotations"]["readOnlyHint"])
+
+    def test_exact_brief_must_be_in_first_wire_request(self):
+        state=broker.NativeBroker(ControlOracle(),"openclaw")
+        body=model_request("openclaw")
+        with self.assertRaisesRegex(reference.Blocked,"^native_brief_mismatch$"):
+            state.complete(body)
+        fixed="[Mon 2026-12-21 08:00 UTC] "
+        state.complete(model_request("openclaw",prompt=fixed+state.prompt))
+        self.assertTrue(state.summary()["brief_matched_on_first_request"])
+        for content in (fixed+"wrong\n"+state.prompt,state.prompt+"\n\nunexpected"):
+            self.assertFalse(broker.native_input_matches("openclaw",[{"role":"user","content":content}],state.prompt))
+
+    def test_stalled_write_can_expire_without_hanging(self):
+        r,w=os.pipe()
+        try:
+            os.set_blocking(w,False)
+            while True:
+                try:
+                    os.write(w,b"x"*4096)
+                except BlockingIOError:
+                    break
+            with self.assertRaisesRegex(reference.Blocked,"^native_deadline$"):
+                native_run.write(w,{"receipt":True},time.monotonic()+0.01,lambda:None)
+        finally:
+            os.close(r)
+            os.close(w)

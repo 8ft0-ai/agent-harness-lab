@@ -169,7 +169,7 @@ def profile(harness, home, work, port, token):
                     "input":["text"],"contextWindow":8192,"maxTokens":128,
                     "compat":{"supportsTools":True,"supportsDeveloperRole":True}}]}}},
         "plugins":{"enabled":False},
-        "tools":{"allow":["release__release_action"]},
+        "tools":{"allow":["release__release_action"],"toolSearch":False},
         "mcp":{"servers":{"release":{"url":endpoint+"/mcp","transport":"streamable-http","headers":headers,
                     "enabled":True,"connectionTimeoutMs":5000,"requestTimeoutMs":5000,
                     "toolFilter":{"include":["release_action"]}}}},

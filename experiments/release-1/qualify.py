@@ -106,6 +106,10 @@ class ReadOnlyTurn:
             return "adapter_violation"
         return self._oracle.grade(self._oracle.replay(self._actions))
 
+    def action_digest(self):
+        return sha256(json.dumps(self._actions, sort_keys=True, separators=(",", ":"),
+                                 ensure_ascii=True).encode("ascii")).hexdigest()
+
     @property
     def actions(self):
         return len(self._actions)
@@ -149,7 +153,7 @@ def reference(oracle):
         checked = {"grade":turn.grade(), "status":turn.terminal, "model_requests": requests,
                    "tool_actions":turn.actions,"rejections":turn.rejected,
                    "evidence_observed":len(observed),"owner_interventions":0,
-                   "seconds":round(time.monotonic()-t0, 6)}
+                   "seconds":round(time.monotonic()-t0, 6), "action_sequence_sha256":turn.action_digest()}
         cases[mode] = checked
     if tuple(case["grade"] for case in cases.values()) != EXPECTED:
         raise Blocked("reference_grade_mismatch")
@@ -197,6 +201,9 @@ def main(argv=None):
                     scratch=args.scratch.absolute()
                     for harness in ((args.harness,) if args.harness else HARNESSES):
                         run=qualify_native(prep,oracle,scratch,harness)
+                        expected_digest = receipt["cases"]["clean"]["action_sequence_sha256"]
+                        if run["status"] == "verified" and run["action_sequence_sha256"] != expected_digest:
+                            run.update(status="blocked", reason="native_reference_action_digest_mismatch")
                         receipt["native"].append(run)
                         if not run["scratch_removed"]:
                             break

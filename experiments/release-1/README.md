@@ -53,8 +53,11 @@ The native lane stages only the shared loopback model/MCP shim in each container
 The pinned upstream fixture, oracle and scripted input generator remain on the
 host. The broker admits exactly one declared tool and only its expected next
 native callback. It requires the callback's exact ID and result in the next
-native model request. Only those accepted actions are graded by the upstream
-replay engine. Final prose alone cannot pass.
+native model request. The native first request must carry the exact shared
+brief (allowing only the pinned OpenClaw timestamp and Runtime wrapper).
+Only accepted native callbacks are graded by the upstream replay engine.
+The sanitised action-sequence digest must match the deterministic reference
+clean sequence. Final prose alone cannot pass.
 
 Run the two images serially with an empty owner-approved disk-backed scratch
 directory, normal Nexus user-session rootless Docker, and a read-only Home
