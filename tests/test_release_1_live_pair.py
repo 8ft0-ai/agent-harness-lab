@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 
 DIR=Path(__file__).resolve().parents[1]/"experiments/release-1"
 sys.path.insert(0,str(DIR))
@@ -30,6 +30,20 @@ def wire(action=ACTION):
     return {"model":provider.MODEL,"choices":[{"finish_reason":"tool_calls","message":{
         "role":"assistant","content":None,"tool_calls":[{"id":"foreign-provider-id","type":"function",
         "function":{"name":native.TOOL,"arguments":json.dumps(action)}}]}}]}
+
+
+@contextmanager
+def simulated_owner(home, *, uid=4242, owner_uid=None):
+    """Model the Nexus account mapping, independent of the test host's passwd."""
+    if owner_uid is None:
+        owner_uid=uid
+    with (
+        patch.object(live_pair.os,"getuid",return_value=uid),
+        patch.object(live_pair.os,"geteuid",return_value=uid),
+        patch.object(live_pair.pwd,"getpwnam",return_value=type("Owner",(),{"pw_uid":owner_uid})()) as name,
+        patch.object(live_pair.pwd,"getpwuid",return_value=type("Account",(),{"pw_dir":str(home)})()),
+    ):
+        yield name
 
 
 class FakeResponse:
@@ -114,6 +128,7 @@ class LivePairTests(unittest.TestCase):
                 live_pair.main(["--agent-eval","a","--home-infra","i","--scratch","s"])
         run.assert_not_called()
 
+    @unittest.skipIf(os.getuid()==0,"requires real non-root filesystem ownership")
     def test_one_use_atomic_race_survives_failure_and_revision_change(self):
         with tempfile.TemporaryDirectory() as directory:
             home=Path(directory)
@@ -136,6 +151,7 @@ class LivePairTests(unittest.TestCase):
             with self.assertRaisesRegex(live_pair.GateBlocked,"^approval_already_consumed$"):
                 live_pair.consume_approval(home,dict(binding,head="c"*40),uid=os.getuid())
 
+    @unittest.skipIf(os.getuid()==0,"requires real non-root filesystem ownership")
     def test_symlink_wrong_owner_and_nonprivate_store_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             parent=Path(directory)
@@ -184,6 +200,7 @@ class LivePairTests(unittest.TestCase):
             with self.assertRaisesRegex(live_pair.GateBlocked,"^reviewed_source_dirty$"):
                 live_pair.checked_revision(source,head,tree)
 
+    @unittest.skipIf(os.getuid()==0,"requires real non-root filesystem ownership")
     def test_entrypoint_consumes_on_cancel_and_rejects_repeat_before_run(self):
         with tempfile.TemporaryDirectory() as directory:
             out=io.StringIO()
@@ -192,13 +209,14 @@ class LivePairTests(unittest.TestCase):
                      "--reviewed-head","a"*40,"--reviewed-tree","b"*40,
                      "--confirm-dedicated-free-route"]
             with patch.object(live_pair,"checked_revision",return_value={}), \
-                 patch.object(live_pair.pwd,"getpwuid") as pw, \
+                 simulated_owner(directory,uid=os.getuid()) as name, \
                  patch.object(live_pair,"open_credential",side_effect=lambda *_:io.BytesIO()), \
                  patch.object(live_pair,"run",side_effect=KeyboardInterrupt) as run, redirect_stdout(out):
-                pw.return_value.pw_dir=directory
                 self.assertEqual(live_pair.main(options),2)
                 self.assertEqual(live_pair.main(options),2)
             run.assert_called_once()
+            self.assertEqual(name.call_count,2)
+            name.assert_called_with(live_pair.APPROVAL_OWNER)
             first,second=map(json.loads,out.getvalue().splitlines())
             self.assertEqual(first["reason"],"owner_cancelled")
             self.assertTrue(first["approval_consumed"])
@@ -243,12 +261,30 @@ class LivePairTests(unittest.TestCase):
         out=io.StringIO()
         with patch.dict(os.environ,{"NVIDIA_API_KEY":"must-not-be-used"},clear=True), \
              patch.object(live_pair,"checked_revision",return_value={}), \
-             patch.object(live_pair.pwd,"getpwuid") as pw, \
+             simulated_owner("/unavailable-test-owner-home"), \
              patch.object(live_pair,"consume_approval") as consume, \
              patch.object(live_pair,"run") as run, redirect_stdout(out):
-            pw.return_value.pw_dir="/unavailable-test-owner-home"
             self.assertEqual(live_pair.main(options),2)
         consume.assert_not_called()
         run.assert_not_called()
         self.assertNotIn("must-not-be-used",out.getvalue())
         self.assertEqual(json.loads(out.getvalue())["reason"],"dedicated_credential_unavailable")
+
+    def test_other_principal_and_root_are_rejected_before_credential_access(self):
+        options=["--agent-eval","a","--home-infra","i","--scratch","s",
+                 "--allow-public-image-pull","--authorise",live_pair.AUTHORITY,
+                 "--reviewed-head","a"*40,"--reviewed-tree","b"*40,
+                 "--confirm-dedicated-free-route"]
+        for uid,owner in ((4242,4243),(0,0)):
+            out=io.StringIO()
+            with (
+                simulated_owner("/unused",uid=uid,owner_uid=owner),
+                patch.object(live_pair,"checked_revision",return_value={}),
+                patch.object(live_pair,"open_credential") as credential,
+                patch.object(live_pair,"consume_approval") as consume,
+                redirect_stdout(out),
+            ):
+                self.assertEqual(live_pair.main(options),2)
+            credential.assert_not_called()
+            consume.assert_not_called()
+            self.assertEqual(json.loads(out.getvalue())["reason"],"approval_store_unsafe")
