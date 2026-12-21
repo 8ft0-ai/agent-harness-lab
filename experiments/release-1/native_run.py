@@ -63,22 +63,24 @@ def overlay(prep, root, log):
 
 def docker_args(harness):
     python = "/opt/hermes/.venv/bin/python" if harness=="hermes" else "/usr/bin/python3"
+    extra=["--tmpfs","/opt/data:rw,nosuid,nodev,noexec,size=64m,uid=10000,gid=10000,mode=0700"] if harness=="hermes" else []
     return ["create","--name",CONTAINER,"--interactive","--network","none","--pull","never","--no-healthcheck",
             "--user","10000:10000","--cap-drop","ALL","--security-opt","no-new-privileges",
             "--ipc","none","--memory","768m","--memory-swap","768m","--pids-limit","96",
-            "--log-driver","none","--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777",
+            "--log-driver","none","--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777",*extra,
             "--workdir",CWD,"--entrypoint",python,HARNESSES[harness],"-I","-B",CWD+"/native_local.py",harness]
 
 
-def check_container(info):
+def check_container(info,harness):
     host, config = info["HostConfig"], info["Config"]
+    allowed={"/tmp","/opt/data"} if harness=="hermes" else {"/tmp"}
     if (info["State"]["Status"] != "created" or host["NetworkMode"] != "none" or host["Privileged"]
         or host["PortBindings"] or host["Binds"] or host.get("PublishAllPorts") or config["User"] != "10000:10000"
         or host["LogConfig"]["Type"] != "none" or set(host["CapDrop"]) != {"ALL"} or host.get("CapAdd")
         or host["SecurityOpt"] != ["no-new-privileges"] or host["IpcMode"] != "none"
         or config.get("OpenStdin") is not True or host["Memory"] != 805306368 or host["MemorySwap"] != 805306368
-        or host["PidsLimit"] != 96 or set(host["Tmpfs"]) != {"/tmp"}
-        or any(item["Type"]!="tmpfs" or item["Destination"]!="/tmp" for item in info["Mounts"])
+        or host["PidsLimit"] != 96 or set(host["Tmpfs"]) != allowed
+        or any(item["Type"]!="tmpfs" or item["Destination"] not in allowed for item in info["Mounts"])
         or config.get("Healthcheck",{}).get("Test") != ["NONE"]):
         raise Blocked("container_isolation_not_verified")
 
@@ -142,6 +144,7 @@ def drive(child, broker, cancel, receipt):
             response={"brief":broker.prompt}
         elif ready and op=="tool_schema" and set(frame)=={"op"}:
             receipt["native_stage"]="tool_schema"
+            receipt["native_tool_catalog_requests"]=receipt.get("native_tool_catalog_requests",0)+1
             response={"tools":[TOOL_SCHEMA]}
         elif ready and op=="complete" and set(frame)=={"op","request"}:
             receipt["native_stage"]="model_request"
@@ -192,7 +195,7 @@ def qualify_native(prep, oracle, scratch, harness):
             if not re.fullmatch("[a-f0-9]{64}",ctr):
                 raise Blocked("container_id_invalid")
             try:
-                check_container(json.loads(docker("inspect",ctr))[0])
+                check_container(json.loads(docker("inspect",ctr))[0],harness)
                 payload=lease.root/"native_local.py"
                 payload.write_bytes(PAYLOAD.read_bytes())
                 payload.chmod(0o644)

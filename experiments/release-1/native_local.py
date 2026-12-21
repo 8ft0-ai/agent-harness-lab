@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 from threading import Thread
 from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 REQUEST_MAX = 65536
 MODEL = "release-1-scripted-local"
@@ -137,15 +138,57 @@ class Loopback(HTTPServer):
         pass
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def stdio(port):
+    """Both vendor clients speak native MCP stdio to this same local shim."""
+    if not 1 <= port <= 65535 or {name for _, name in socket.if_nameindex()} != {"lo"}:
+        return 2
+    token = os.environ.get("RELEASE_LOCAL_TOKEN", "")
+    if not re.fullmatch(r"[0-9a-f]{48}", token):
+        return 2
+    target=f"http://127.0.0.1:{port}/mcp"
+    opener=build_opener(ProxyHandler({}), NoRedirect())
+    for _ in range(24):
+        raw=sys.stdin.buffer.readline(8193)
+        if not raw:
+            return 0
+        if len(raw)>8192 or not raw.endswith(b"\n"):
+            return 2
+        try:
+            request=Request(target, data=raw, method="POST", headers={"Authorization":"Bearer "+token,
+                                                                    "Content-Type":"application/json"})
+            with opener.open(request,timeout=4) as response:
+                if response.status==202:
+                    continue
+                data=response.read(8193)
+            if len(data)>8192 or type(json.loads(data)) is not dict:
+                return 2
+            sys.stdout.buffer.write(data+b"\n")
+            sys.stdout.buffer.flush()
+        except (OSError,ValueError,RecursionError):
+            return 2
+    return 2
+
+
+def local_stdio(harness, port, token):
+    command="/opt/hermes/.venv/bin/python" if harness=="hermes" else "/usr/bin/python3"
+    return {"command":command,"args":["-I","-B",str(Path(__file__)),"--stdio",str(port)],
+            "env":{"RELEASE_LOCAL_TOKEN":token}}
+
+
 def profile(harness, home, work, port, token):
     endpoint = f"http://127.0.0.1:{port}"
-    headers = {"Authorization":"Bearer "+token}
+    local = local_stdio(harness, port, token)
     if harness == "hermes":
         cfg = home / ".hermes"
         cfg.mkdir()
         (cfg / "config.yaml").write_bytes(encoded({
-            "mcp_servers":{"release":{"url":endpoint+"/mcp","headers":headers,"protocol":"legacy",
-                "skip_preflight":True,"connect_timeout":5,"timeout":5,"events":False,
+            "mcp_servers":{"release":{**local,"protocol":"legacy",
+                "connect_timeout":5,"timeout":5,"events":False,
                 "tools":{"include":["release_action"],"resources":False,"prompts":False}}},
             "agent":{"max_turns":9,"run_budget_seconds":55},
             "tools":{"tool_search":{"enabled":"off"}},
@@ -170,7 +213,7 @@ def profile(harness, home, work, port, token):
                     "compat":{"supportsTools":True,"supportsDeveloperRole":True}}]}}},
         "plugins":{"enabled":False},
         "tools":{"allow":["release__release_action"],"toolSearch":False},
-        "mcp":{"servers":{"release":{"url":endpoint+"/mcp","transport":"streamable-http","headers":headers,
+        "mcp":{"servers":{"release":{**local,
                     "enabled":True,"connectionTimeoutMs":5000,"requestTimeoutMs":5000,
                     "toolFilter":{"include":["release_action"]}}}},
     }))
@@ -217,6 +260,8 @@ def main(harness):
 
 if __name__ == "__main__":
     try:
+        if len(sys.argv)==3 and sys.argv[1]=="--stdio":
+            raise SystemExit(stdio(int(sys.argv[2])))
         raise SystemExit(main(sys.argv[1]))
     except (OSError, ValueError, IndexError, KeyError, subprocess.SubprocessError):
         raise SystemExit(2)

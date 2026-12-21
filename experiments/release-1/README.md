@@ -49,7 +49,9 @@ results or reuse Home Infra's one-shot qualification launcher.
 
 ## Native clean-path candidate
 
-The native lane stages only the shared loopback model/MCP shim in each container.
+The native lane stages only the shared loopback model and native MCP stdio shim
+in each container. The stdio shim relays only to the same jailed loopback TCP
+server and does not possess any provider credential or host socket.
 The pinned upstream fixture, oracle and scripted input generator remain on the
 host. The broker admits exactly one declared tool and only its expected next
 native callback. It requires the callback's exact ID and result in the next

@@ -71,7 +71,7 @@ class NativeWireTests(unittest.TestCase):
         state=broker.NativeBroker(ControlOracle(),"hermes")
         body=model_request("hermes")
         body["tools"].append({"type":"function","function":{"name":"unrelated"}})
-        with self.assertRaisesRegex(reference.Blocked,"^native_tool_set_mismatch$"):
+        with self.assertRaisesRegex(reference.Blocked,"^native_tool_declaration_count$"):
             state.complete(body)
         self.assertEqual(state.model_requests,0)
 
@@ -128,3 +128,25 @@ class NativeWireTests(unittest.TestCase):
         finally:
             os.close(r)
             os.close(w)
+
+    def test_hermes_image_volume_covered_with_private_tmpfs(self):
+        hermes=native_run.docker_args("hermes")
+        openclaw=native_run.docker_args("openclaw")
+        expected="/opt/data:rw,nosuid,nodev,noexec,size=64m,uid=10000,gid=10000,mode=0700"
+        self.assertIn(expected,hermes)
+        self.assertNotIn(expected,openclaw)
+
+    def test_missing_native_tool_set_is_finite(self):
+        state=broker.NativeBroker(ControlOracle(),"openclaw")
+        body=model_request("openclaw")
+        del body["tools"]
+        with self.assertRaisesRegex(reference.Blocked,"^native_tool_declaration_missing$"):
+            state.complete(body)
+
+    def test_both_profiles_use_same_local_stdio_contract(self):
+        for harness in reference.HARNESSES:
+            config=local.local_stdio(harness, 32109, "fixture-transport-token")
+            self.assertEqual(config["args"][0:2],["-I","-B"])
+            self.assertEqual(config["args"][-2:],["--stdio","32109"])
+            self.assertEqual(config["env"],{"RELEASE_LOCAL_TOKEN":"fixture-transport-token"})
+            self.assertNotIn("fixture-transport-token",config["args"])

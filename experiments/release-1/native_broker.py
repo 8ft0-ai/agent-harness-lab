@@ -114,12 +114,16 @@ class NativeBroker:
         if type(body) is not dict or body.get("model") != MODEL or type(body.get("stream", False)) is not bool:
             raise Blocked("model_request_invalid")
         tools = body.get("tools")
-        if type(tools) is not list or len(tools) != 1 or type(tools[0]) is not dict:
-            raise Blocked("native_tool_set_mismatch")
+        if tools is None or tools == []:
+            raise Blocked("native_tool_declaration_missing")
+        if type(tools) is not list or (len(tools) == 1 and type(tools[0]) is not dict):
+            raise Blocked("native_tool_declaration_shape")
+        if len(tools) != 1:
+            raise Blocked("native_tool_declaration_count")
         function = tools[0].get("function")
         if (tools[0].get("type") != "function" or type(function) is not dict
             or type(function.get("name")) is not str or function["name"] not in TOOL_ALIASES[self.harness]):
-            raise Blocked("native_tool_set_mismatch")
+            raise Blocked("native_tool_declaration_identity")
         messages = body.get("messages")
         if type(messages) is not list or not messages or any(type(x) is not dict for x in messages):
             raise Blocked("model_messages_invalid")
