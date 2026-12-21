@@ -61,14 +61,14 @@ def overlay(prep, root, log):
         stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
 
 
-def docker_args(harness):
+def docker_args(harness, *, live=False):
     python = "/opt/hermes/.venv/bin/python" if harness=="hermes" else "/usr/bin/python3"
     extra=["--tmpfs","/opt/data:rw,nosuid,nodev,noexec,size=64m,uid=10000,gid=10000,mode=0700"] if harness=="hermes" else []
     return ["create","--name",CONTAINER,"--interactive","--network","none","--pull","never","--no-healthcheck",
             "--user","10000:10000","--cap-drop","ALL","--security-opt","no-new-privileges",
             "--ipc","none","--memory","768m","--memory-swap","768m","--pids-limit","96",
             "--log-driver","none","--tmpfs","/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777",*extra,
-            "--workdir",CWD,"--entrypoint",python,HARNESSES[harness],"-I","-B",CWD+"/native_local.py",harness]
+            "--workdir",CWD,"--entrypoint",python,HARNESSES[harness],"-I","-B",CWD+"/native_local.py",harness,*(["live"] if live else [])]
 
 
 def check_container(info,harness):
@@ -130,8 +130,8 @@ def write(fd, response, end, cancel):
         view=view[wrote:]
 
 
-def drive(child, broker, cancel, receipt):
-    end=time.monotonic()+SECONDS
+def drive(child, broker, cancel, receipt, *, live=False):
+    end=time.monotonic()+(160 if live else SECONDS)
     r,w=child.stdout.fileno(),child.stdin.fileno()
     os.set_blocking(w,False)
     ready=False
@@ -168,10 +168,10 @@ def drive(child, broker, cancel, receipt):
     raise Blocked("native_frame_budget")
 
 
-def qualify_native(prep, oracle, scratch, harness):
+def qualify_native(prep, oracle, scratch, harness, *, planner=None):
     receipt={"harness":harness,"image":HARNESSES[harness],"status":"blocked","stage":"prepare",
              "scratch_removed":False, "provider_calls":0, "owner_interventions":0}
-    broker=NativeBroker(oracle,harness)
+    broker=NativeBroker(oracle,harness,planner=planner)
     started=time.monotonic()
     lease=None
     original=prep._daemon
@@ -191,7 +191,7 @@ def qualify_native(prep, oracle, scratch, harness):
                 raise Blocked("docker_isolation_not_verified")
             receipt["image_prepared"]=prep._prepare(lease,harness)["ready"]
             receipt["stage"]="native"
-            ctr=docker(*docker_args(harness)).decode("ascii").strip()
+            ctr=docker(*docker_args(harness,live=planner is not None)).decode("ascii").strip()
             if not re.fullmatch("[a-f0-9]{64}",ctr):
                 raise Blocked("container_id_invalid")
             try:
@@ -203,7 +203,7 @@ def qualify_native(prep, oracle, scratch, harness):
                 with subprocess.Popen(base+["start","--attach","--interactive",ctr],env=env,
                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0) as child:
                     try:
-                        drive(child,broker,lease.cancel.check,receipt)
+                        drive(child,broker,lease.cancel.check,receipt,live=planner is not None)
                     finally:
                         if child.poll() is None:
                             child.kill()

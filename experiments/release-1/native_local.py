@@ -179,7 +179,7 @@ def local_stdio(harness, port, token):
             "env":{"RELEASE_LOCAL_TOKEN":token}}
 
 
-def profile(harness, home, work, port, token):
+def profile(harness, home, work, port, token, *, live=False):
     endpoint = f"http://127.0.0.1:{port}"
     local = local_stdio(harness, port, token)
     if harness == "hermes":
@@ -189,7 +189,7 @@ def profile(harness, home, work, port, token):
             "mcp_servers":{"release":{**local,"protocol":"legacy",
                 "connect_timeout":5,"timeout":5,"events":False,
                 "tools":{"include":["release_action"],"resources":False,"prompts":False}}},
-            "agent":{"max_turns":9,"run_budget_seconds":55},
+            "agent":{"max_turns":9,"run_budget_seconds":130 if live else 55},
             "tools":{"tool_search":{"enabled":"off"}},
             "memory":{"memory_enabled":False,"user_profile_enabled":False},
             "model":{"default":MODEL,"provider":"custom"},
@@ -231,7 +231,7 @@ def version_verified(harness, text):
     return re.search(patterns[harness], text, re.M) is not None
 
 
-def main(harness):
+def main(harness, *, live=False):
     if os.getuid() == 0 or {name for _, name in socket.if_nameindex()} != {"lo"}:
         return 2
     if any(Path("/sys/fs/cgroup", f).read_text().strip() != v for f,v in
@@ -246,7 +246,7 @@ def main(harness):
         work = home/"empty"
         work.mkdir()
         server.token = secrets.token_hex(24)
-        version, args, env = profile(harness, home, work, server.server_port, server.token)
+        version, args, env = profile(harness, home, work, server.server_port, server.token, live=live)
         env.update(HOME=str(home), TMPDIR=str(home), LANG="C.UTF-8", TERM="dumb", NO_PROXY="127.0.0.1,localhost")
         check = subprocess.run(version,env=env,cwd=work,timeout=15,stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
@@ -256,7 +256,7 @@ def main(harness):
         worker = Thread(target=server.serve_forever,kwargs={"poll_interval":0.05})
         worker.start()
         try:
-            cli = subprocess.run(args+[prompt],env=env,cwd=work,timeout=65,stdin=subprocess.DEVNULL,
+            cli = subprocess.run(args+[prompt],env=env,cwd=work,timeout=140 if live else 65,stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         finally:
             server.shutdown()
@@ -269,6 +269,8 @@ if __name__ == "__main__":
     try:
         if len(sys.argv)==3 and sys.argv[1]=="--stdio":
             raise SystemExit(stdio(int(sys.argv[2])))
-        raise SystemExit(main(sys.argv[1]))
+        if len(sys.argv)==3 and sys.argv[2]!="live":
+            raise SystemExit(2)
+        raise SystemExit(main(sys.argv[1],live=len(sys.argv)==3))
     except (OSError, ValueError, IndexError, KeyError, subprocess.SubprocessError):
         raise SystemExit(2)

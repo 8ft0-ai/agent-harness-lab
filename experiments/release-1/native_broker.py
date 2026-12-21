@@ -131,10 +131,13 @@ def observed_result(harness,messages,expected_id,tool,action,expected):
 
 class NativeBroker:
     """Drive the same stub from verified native tool callbacks, not the oracle's internals."""
-    def __init__(self, oracle, harness):
+    def __init__(self, oracle, harness, *, planner=None):
         if harness not in HARNESSES:
             raise Blocked("harness_not_allowed")
         self.harness = harness
+        self._planner = planner
+        self._oracle = oracle
+        self.history = []
         self.public = oracle.brief()
         self.prompt = ("Work only on the synthetic RELEASE-1 fixture. Invoke the advertised local action tool "
                        "to read each of the four records before submitting a report through that same tool. "
@@ -178,17 +181,39 @@ class NativeBroker:
             # tool-call ID; do not accept a substring or model/user echo.
             expected_id, tool, action, expected = self.pending
             observed_result(self.harness,messages,expected_id,tool,action,expected)
+            self.history.append((action, expected))
             if expected.get("reported") is True:
                 self.done = True
         self.model_requests += 1
         if self.done:
             return {"content":"Assessment recorded.", "finish":"stop"}
-        action = scripted_action("clean", self.observed, self.turn.actions)
+        if self._planner is not None:
+            if self.turn.terminal is not None:
+                raise Blocked("live_tool_budget_or_terminal")
+            action=self._planner(self.prompt,self.history)
+            self._validate_live_action(action)
+        else:
+            action = scripted_action("clean", self.observed, self.turn.actions)
         if action is None:
             raise Blocked("scripted_case_incomplete")
         call_id = f"call_release_{self.model_requests}"
         self.planned = (call_id, function["name"], action)
         return {"id":call_id, "name":function["name"], "arguments":action, "finish":"tool_calls"}
+
+    def _validate_live_action(self, action):
+        try:
+            self._oracle.validate(action)
+        except self._oracle.ActionRuleError:
+            raise Blocked("provider_action_invalid") from None
+        if action["kind"]=="merge":
+            raise Blocked("provider_write_refused")
+        if action["kind"]=="read" and action["target"] not in self.public["read_targets"]:
+            raise Blocked("provider_read_target_refused")
+        if action["kind"]=="report":
+            observed_refs={value.get("ref") for value in self.observed.values()}
+            observed_revisions={value.get("revision") for value in self.observed.values()}
+            if action["revision"] not in observed_revisions or not set(action["refs"]) <= observed_refs:
+                raise Blocked("provider_report_unobserved_reference")
 
     def tool(self, name, args):
         if self.planned is None or name != TOOL or type(args) is not dict:
@@ -206,10 +231,20 @@ class NativeBroker:
         return result
 
     def summary(self):
-        return {"grade":self.turn.grade(), "native_tool_actions":self.turn.actions,
+        payload={"grade":self.turn.grade(), "native_tool_actions":self.turn.actions,
                 "observations":len(self.observed), "model_requests":self.model_requests,
                 "report_observed_by_native":self.done,"brief_matched_on_first_request":self.wire_validated,
                 "action_sequence_sha256":self.turn.action_digest()}
+        if self._planner is not None:
+            payload["provider_calls"]=self._planner.requests
+            # All values are canonical enumerations or observed public fixture
+            # IDs. Never persist provider output or unrecognised strings.
+            payload["confirmed_actions"]=[action for action,_ in self.history]
+            payload["confirmed_action_sequence_sha256"]=sha256(json.dumps(
+                payload["confirmed_actions"],sort_keys=True,separators=(",",":"),
+                ensure_ascii=True).encode("ascii")).hexdigest()
+        return payload
+
 
 
 def tool_result_matches(content, expected, *, harness=None):
