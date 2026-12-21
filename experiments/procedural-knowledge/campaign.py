@@ -18,7 +18,13 @@ REPO = HERE.parents[1]
 MODE = "OFFLINE_SYNTHETIC"
 LOCK = "086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f"
 PACKAGE = "d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff"
-SCENARIOS = ("normal", "quota", "timeout", "usage", "identity", "route", "cap", "length")
+SCENARIOS = ("normal", "quota", "timeout", "usage", "identity", "route", "cap", "length", "outer_hold")
+SOURCE_PATHS = (
+    "README.md", "CAMPAIGN.md", "SKILL.md", "prompt.txt", "fixtures.json", "oracle.json",
+    "manifest.json", "grade.py", "qualify.mjs", "qualify.sh", "freeze.sha256", "campaign-freeze.sha256",
+    "campaign.py", "campaign-cell.mjs", "campaign-check.py",
+)
+GOVERNING_PATHS = ("AGENTS.md", "SECURITY.md", "harnesses/pi/npm/package.json", "harnesses/pi/npm/package-lock.json")
 
 
 def digest(data):
@@ -76,6 +82,15 @@ def claim(state, binding):
 def source_bound(head):
     if len(head) != 40 or git("rev-parse", "HEAD") != head or git("status", "--porcelain"):
         raise ValueError("use a clean checkout of the exact authorised test head")
+    # git status alone omits entries tagged assume-unchanged or skip-worktree.
+    # Check actual execution/governance bytes against the named immutable commit
+    # before consuming a worktree manifest or claiming a launch.
+    paths = [HERE / n for n in SOURCE_PATHS] + [REPO / n for n in GOVERNING_PATHS]
+    for p in paths:
+        relative = p.relative_to(REPO).as_posix()
+        blob = subprocess.check_output(["git", "-C", str(REPO), "cat-file", "blob", f"{head}:{relative}"])
+        if p.resolve() != p or not p.is_file() or p.read_bytes() != blob:
+            raise ValueError(f"worktree bytes differ from committed blob: {relative}")
     for name in ("freeze.sha256", "campaign-freeze.sha256"):
         subprocess.run(["sha256sum", "--check", "--status", str(HERE / name)], cwd=REPO, check=True)
     return {name: sha(HERE / name) for name in ("freeze.sha256", "campaign-freeze.sha256", "manifest.json")}
@@ -235,8 +250,8 @@ def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout):
 
 
 def execute(args):
-    runtime, node = runtime_path(args.runtime)
     bind_hashes = source_bound(args.expected_head)
+    runtime, node = runtime_path(args.runtime)
     manifest = grade.load_json(HERE / "manifest.json")
     if manifest["status"] != "HOLD_NOT_AUTHORISED" or manifest["provider"]["expenditure_aud"] != 0 \
             or manifest["provider"]["paid_fallback"] or manifest["provider"]["route"] \

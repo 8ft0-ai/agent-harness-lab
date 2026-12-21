@@ -16,7 +16,7 @@ assert.deepEqual(Object.keys(process.env).filter(k => /KEY|TOKEN|SECRET|PROXY/i.
 const policy = JSON.parse(readFileSync("/input/config.json", "utf8"));
 const { arm, index, fault, breaker: b } = policy;
 assert.ok(["A", "B", "C"].includes(arm));
-assert.ok(["none", "quota", "timeout", "usage", "identity", "route", "cap", "length"].includes(fault));
+assert.ok(["none", "quota", "timeout", "usage", "identity", "route", "cap", "length", "outer_hold"].includes(fault));
 const actualTimeout = fault === "timeout" ? 1200 : b.per_request_timeout_ms;
 const physicalCap = fault === "cap" ? 1 : b.per_session_requests;
 const modelId = "nvidia/nemotron-3.5-lightning-30b-a3b", key = "synthetic-only";
@@ -120,7 +120,7 @@ const server = createServer(async (req, res) => {
       res.end('{"error":{"message":"fixture quota","type":"rate_limit_error"}}');
       return;
     }
-    if (fault === "timeout") {
+    if (fault === "timeout" || fault === "outer_hold") {
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       res.flushHeaders();
       return; // deliberately never send a data frame

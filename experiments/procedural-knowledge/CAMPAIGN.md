@@ -4,7 +4,7 @@ This is the same session, request-admission, usage settlement and grading path i
 
 ## Reproduce
 
-On Nexus (Debian 13 x86_64, Node 24.24.0 and bwrap), prepare fresh Pi 1.8.0 dependencies using the pinned `npm ci --ignore-scripts` instructions in [README.md](README.md). Use a clean detached checkout at the exact reviewed successor, not a mutable branch reference. Only public dependency staging may contact the registry; the run does not. Debian's existing npm cache is sufficient for `npm ci --offline --ignore-scripts --no-audit --no-fund` where staged.
+On Nexus (Debian 13 x86_64, Node 24.24.0 and bwrap), prepare fresh Pi 1.8.0 dependencies using the pinned `npm ci --ignore-scripts` instructions in [README.md](README.md). Use a clean detached checkout at the exact reviewed successor, not a mutable branch reference. The launcher checks the actual governing and execution bytes against committed Git blobs before claiming a launch; a clean status or self-consistent mutable checksum is not enough. Only public dependency staging may contact the registry; the run does not. Debian's existing npm cache is sufficient for `npm ci --offline --ignore-scripts --no-audit --no-fund` where staged.
 
 ```sh
 python3 -B experiments/procedural-knowledge/campaign-check.py \
@@ -17,11 +17,11 @@ To inspect one local rehearsal with retained private ledgers:
 
 ```sh
 state=$(mktemp -d)
-timeout 355m python3 -B experiments/procedural-knowledge/campaign.py --offline \
+timeout --signal=INT --kill-after=2s 355m python3 -B experiments/procedural-knowledge/campaign.py --offline \
   --state "$state" --runtime "$fresh_pi_dependencies" --expected-head "$exact_head"
 ```
 
-Use the same owner-only state directory for the same binding; the claim is an atomic directory creation bound to revision, source hashes, lock, mode and fault scenario. A duplicate launch exits before another cell and leaves the original unchanged. The claim is never recycled on timeout, error or success. The offline test harness uses a separate temporary state and cleans it; the manual entry point retains synthetic ledgers and the scored closeout until the operator removes its private state. This is an owner-local rejection within a state root, not a distributed lock or a guarantee against copying/deleting state. After an abnormal machine stop, retain the claim and journal, do not replay, and reconcile its durable prefix manually.
+The outer GNU timeout in this required operator command enforces the 355-minute supervisor backstop plus a two-second hard-kill grace. Direct Python calls enforce the inner campaign/session deadlines, not that outer watchdog. Qualification tests the same watchdog with a shorter allowance while a scripted stream is held, and checks descendant termination and preservation of the one-shot journal. Use the same owner-only state directory for the same binding; the claim is an atomic directory creation bound to revision, source hashes, lock, mode and fault scenario. A duplicate launch exits before another cell and leaves the original unchanged. The claim is never recycled on timeout, error or success. The offline test harness uses a separate temporary state and cleans it; the manual entry point retains synthetic ledgers and the scored closeout until the operator removes its private state. This is an owner-local rejection within a state root, not a distributed lock or a guarantee against copying/deleting state. After an abnormal machine stop, retain the claim and journal, do not replay, and reconcile its durable prefix manually.
 
 ## What is compared
 

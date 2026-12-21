@@ -1,5 +1,6 @@
 """Full-campaign qualification of the executable launcher; entirely synthetic."""
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -7,6 +8,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 
 HERE = Path(__file__).resolve().parent
 
@@ -94,6 +96,88 @@ def exercise(runtime, head, scratch):
             "live_mode_absent": True, "wrong_head_rejected": True}
 
 
+def proc_identity(pid):
+    try:
+        tail = (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return None
+    return (tail[0], tail[19])
+
+
+def descendants(pid):
+    found = set()
+    pending = [pid]
+    while pending:
+        item = pending.pop()
+        if item in found:
+            continue
+        found.add(item)
+        try:
+            children = (Path("/proc") / str(item) / "task" / str(item) / "children").read_text()
+            pending.extend(int(child) for child in children.split())
+        except OSError:
+            pass
+    return found
+
+
+def qualify_outer_watchdog(runtime, head, scratch):
+    state = scratch / "watchdog"
+    state.mkdir(mode=0o700)
+    args = ["timeout", "--signal=INT", "--kill-after=2s", "8s", sys.executable, "-B",
+            str(HERE / "campaign.py"), "--runtime", str(runtime), "--state", str(state),
+            "--expected-head", head, "--offline", "--scenario", "outer_hold"]
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        deadline = monotonic() + 10
+        witnessed = {}
+        held = None
+        while proc.poll() is None and monotonic() < deadline:
+            for pid in descendants(proc.pid):
+                if identity := proc_identity(pid):
+                    witnessed[pid] = identity[1]
+            for path in state.glob("*/02/requests.jsonl"):
+                if b'"event":"http"' in path.read_bytes():
+                    held = path
+            sleep(0.05)
+        proc.communicate(timeout=3)
+        assert proc.returncode == 124, proc.returncode
+    assert held is not None, "outer timeout must interrupt an actual held stream"
+    data = held.read_bytes()
+    assert b'"status":200' in data and b'"event":"settled"' not in data
+    assert (held.parents[1] / "01/terminal.json").exists()
+    assert (held.parents[1] / "binding.json").exists()
+    assert not (held.parents[1] / "closeout.json").exists()
+    assert len(witnessed) >= 4, "outer runner, worker and sandbox descendants required"
+    for pid, start_time in witnessed.items():
+        current = proc_identity(pid)
+        assert current is None or current[0] == "Z" or current[1] != start_time, f"process still active: {pid}"
+
+
+def qualify_hidden_edit(runtime, head, scratch):
+    checkout = scratch / "hidden-edits"
+    state = scratch / "hidden-state"
+    state.mkdir(mode=0o700)
+    subprocess.run(["git", "clone", "--quiet", "--no-local", str(HERE.parents[1]), str(checkout)], check=True)
+    subprocess.run(["git", "-C", str(checkout), "-c", "advice.detachedHead=false", "checkout", "--detach", head],
+                   check=True, capture_output=True)
+    parent = Path("experiments/procedural-knowledge")
+    p, sums = parent / "manifest.json", parent / "freeze.sha256"
+    subprocess.run(["git", "-C", str(checkout), "update-index", "--assume-unchanged", str(p)], check=True)
+    subprocess.run(["git", "-C", str(checkout), "update-index", "--skip-worktree", str(sums)], check=True)
+    payload = load(checkout / p)
+    payload["provider"]["free_entitlement"] = "unreviewed replacement hidden by the index"
+    (checkout / p).write_text(json.dumps(payload) + "\n")
+    digest = hashlib.sha256((checkout / p).read_bytes()).hexdigest()
+    lines = (checkout / sums).read_text().splitlines()
+    (checkout / sums).write_text("\n".join(f"{digest}  {p}" if line.endswith(f"  {p}") else line
+                                            for line in lines) + "\n")
+    assert not subprocess.check_output(["git", "-C", str(checkout), "status", "--porcelain"])
+    subprocess.run(["sha256sum", "-c", "--status", str(sums)], cwd=checkout, check=True)
+    proc = subprocess.run([sys.executable, "-B", str(checkout / parent / "campaign.py"),
+                           "--runtime", str(runtime), "--state", str(state), "--expected-head", head,
+                           "--offline"], capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 3 and "committed blob" in proc.stderr and not list(state.iterdir())
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--runtime", type=Path, required=True)
@@ -101,9 +185,13 @@ def main():
     a = p.parse_args()
     os.umask(0o077)
     with TemporaryDirectory(prefix="pi32-campaign-qualification.") as tmp:
-        result = exercise(a.runtime, a.expected_head, Path(tmp).resolve())
+        scratch = Path(tmp).resolve()
+        result = exercise(a.runtime, a.expected_head, scratch)
+        qualify_outer_watchdog(a.runtime, a.expected_head, scratch)
+        qualify_hidden_edit(a.runtime, a.expected_head, scratch)
     assert not Path(tmp).exists(), "qualification scratch state not cleaned"
-    print(json.dumps({**result, "cleanup": True}, indent=2, sort_keys=True))
+    print(json.dumps({**result, "cleanup": True, "outer_watchdog_held_stream": True,
+                      "hidden_source_edit_rejected": True}, indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":
