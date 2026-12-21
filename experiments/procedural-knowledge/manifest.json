@@ -1,5 +1,5 @@
 {
-  "kind": "lab-procedural-knowledge-prospective/v1",
+  "kind": "lab-procedural-knowledge-prospective/v2",
   "issue": 32,
   "status": "HOLD_NOT_AUTHORISED",
   "environment": {
@@ -70,6 +70,7 @@
       "no_score",
       "unrun"
     ],
-    "receipt_schema": "Ordered objects: task, arm, status, answer (only when complete), reason (otherwise), input, output, active_ms, tools (null when unknown); provider ledger separately reconciles admissions, usage and reservations."
+    "receipt_schema": "Ordered objects: task, arm, status, answer (only when complete), reason (otherwise), input, output, active_ms, tools (null when unknown); provider ledger separately reconciles admissions, usage and reservations. For complete turns, task_read_before_final is true for trusted exact-byte delivery before final, false only with fully observed history showing no such read, and null if unknown; use null if no final. C attempts alone may record native_skill_body_delivered as true for observed exact-byte native result on the next eligible provider request, false when observed absent in a complete transport history, or null when unknown. Unrun cells use null for both.",
+    "outcome_reporting": "Paired complete delta, assignment yield and sharp assigned-delta bounds for arbitrary scores in missing cells; exact two-sided sign test and 95% exact binomial interval on the new-arm win fraction conditional on discordant gradeable pairs only."
   }
 }
