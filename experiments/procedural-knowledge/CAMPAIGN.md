@@ -1,6 +1,6 @@
 # Source-bound campaign launcher, offline qualification (#32)
 
-This is the same session, request-admission, usage settlement and grading path intended for a later campaign, exercised through stock Pi's NVIDIA OpenAI Chat Completions adapter against a scripted loopback server. The launcher deliberately installs **only** the credential-free synthetic HTTP opener. It has no real endpoint flag, key handling, login, dispatch, retry, fallback or external egress. A live campaign remains HOLD / NOT RUN.
+This is the same session, request-admission, usage settlement and grading path intended for a later campaign, exercised through stock Pi's NVIDIA OpenAI Chat Completions adapter against a scripted loopback server. This command selects the original credential-free synthetic mode. The separately gated adapter in [NVIDIA.md](NVIDIA.md) is not used by this command. A live campaign remains HOLD / NOT RUN.
 
 ## Reproduce
 

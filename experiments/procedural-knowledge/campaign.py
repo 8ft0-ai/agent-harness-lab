@@ -1,4 +1,4 @@
-"""Source-bound Pi launcher. Only an offline mock transport is installed."""
+"""Source-bound Pi launcher with a separate exact live approval gate."""
 import argparse
 import hashlib
 import json
@@ -7,6 +7,7 @@ import shutil
 import stat
 import subprocess
 from collections import defaultdict
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -17,11 +18,12 @@ REPO = HERE.parents[1]
 MODE = "OFFLINE_SYNTHETIC"
 LOCK = "086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f"
 PACKAGE = "d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff"
-SCENARIOS = ("normal", "quota", "timeout", "usage", "identity", "route", "cap", "length", "outer_hold")
+SCENARIOS = ("normal", "quota", "timeout", "usage", "identity", "route", "cap", "length", "outer_hold", "redirect", "truncated", "charge")
 SOURCE_PATHS = (
     "README.md", "CAMPAIGN.md", "SKILL.md", "prompt.txt", "fixtures.json", "oracle.json",
     "manifest.json", "grade.py", "qualify.mjs", "qualify.sh", "freeze.sha256", "campaign-freeze.sha256",
-    "campaign.py", "campaign-cell.mjs", "campaign-check.py",
+    "campaign.py", "campaign-cell.mjs", "campaign-check.py", "NVIDIA.md",
+    "nvidia_relay.py", "nvidia_relay_mock.py", "nvidia-check.py",
 )
 GOVERNING_PATHS = ("AGENTS.md", "SECURITY.md", "harnesses/pi/npm/package.json", "harnesses/pi/npm/package-lock.json")
 
@@ -73,7 +75,9 @@ def private_state(path):
 
 
 def claim(state, binding):
-    key = digest(canonical(binding))
+    identity = binding if binding["mode"] != "LIVE" else {"kind": "pi32-one-shot-live-v1",
+                                                        "campaign": binding["sources"]["manifest.json"]}
+    key = digest(canonical(identity))
     run = state / key
     try:
         run.mkdir(mode=0o700)
@@ -91,19 +95,19 @@ def source_bound(head):
     # Check actual execution/governance bytes against the named immutable commit
     # before consuming a worktree manifest or claiming a launch.
     paths = [HERE / n for n in SOURCE_PATHS] + [REPO / n for n in GOVERNING_PATHS]
-    grader = None
+    modules = {}
     for p in paths:
         relative = p.relative_to(REPO).as_posix()
         blob = git_bytes("cat-file", "blob", f"{head}:{relative}")
         if p.resolve() != p or not p.is_file() or p.read_bytes() != blob:
             raise ValueError(f"worktree bytes differ from committed blob: {relative}")
-        if p == HERE / "grade.py":
-            grader = blob
+        if p.parent == HERE and p.name in ("grade.py", "nvidia_relay.py", "nvidia_relay_mock.py"):
+            modules[p.name] = blob
     for name in ("freeze.sha256", "campaign-freeze.sha256"):
         subprocess.run(["sha256sum", "--check", "--status", str(HERE / name)], cwd=REPO, check=True)
-    if grader is None:
-        raise ValueError("missing committed grader")
-    return {name: sha(HERE / name) for name in ("freeze.sha256", "campaign-freeze.sha256", "manifest.json")}, grader
+    if set(modules) != {"grade.py", "nvidia_relay.py", "nvidia_relay_mock.py"}:
+        raise ValueError("missing committed launcher modules")
+    return {name: sha(HERE / name) for name in ("freeze.sha256", "campaign-freeze.sha256", "manifest.json")}, modules
 
 
 def runtime_path(raw):
@@ -143,7 +147,7 @@ def reconcile(rows, breaker):
     bad = False
     for row in rows:
         event = row["event"]
-        if event not in ("admitted", "mock_received", "http", "usage", "settled"):
+        if event not in ("admitted", "mock_received", "relay_received", "http", "usage", "settled"):
             if event not in ("start", "stop", "tool", "cleanup"):
                 bad = True
             continue
@@ -155,7 +159,7 @@ def reconcile(rows, breaker):
             bad = True
         by_kind[event][n] = row
     admissions = by_kind["admitted"]
-    physical = by_kind["mock_received"]
+    physical = by_kind["mock_received"] | by_kind["relay_received"]
     usage = by_kind["usage"]
     settled = by_kind["settled"]
     reservation = breaker["per_request_output_tokens"]
@@ -171,7 +175,8 @@ def reconcile(rows, breaker):
     tools = sum(x["event"] == "tool" for x in rows)
     cleanup = len(rows) > 0 and rows[-1]["event"] == "cleanup" and rows[-1].get("ok") is True
     return ({
-        "admitted": len(admissions), "mock_received": len(physical), "reported": len(usage),
+        "admitted": len(admissions), "mock_received": len(by_kind["mock_received"]),
+        "local_received": len(physical), "reported": len(usage),
         "settled": len(settled), "unsettled": len(admissions) - len(settled),
         "unknown_usage": len(admissions) - len(usage),
         "reserved_output": sum(x["reserved"] for x in admissions.values()),
@@ -183,12 +188,20 @@ def reconcile(rows, breaker):
     }, ids)
 
 
-def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout):
+def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout, relay_key, external_factory):
     cell = run / f"{idx:02d}"
     cell.mkdir(mode=0o700)
+    sync_directory(run)
     policy = manifest["breaker_plan"]
     task_bytes = canonical(task)
-    with TemporaryDirectory(prefix="cell-input-", dir=run) as staging:
+    parent_relay = nullcontext(None)
+    if relay_key is not None:
+        relay_policy = dict(policy)
+        if fault == "timeout":
+            relay_policy["per_request_timeout_ms"] = 1200
+        kwargs = {} if external_factory is None else {"factory": external_factory(idx, arm, fault)}
+        parent_relay = relay.Relay(cell, relay_policy, relay_key, **kwargs)
+    with TemporaryDirectory(prefix="cell-input-", dir=run) as staging, parent_relay as transport:
         staged = Path(staging)
         (staged / "task.json").write_bytes(task_bytes)
         prompt = (HERE / "prompt.txt").read_bytes()
@@ -201,7 +214,7 @@ def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout):
         if arm == "C":
             (staged / "SKILL.md").write_bytes(skill)
         (staged / "config.json").write_bytes(canonical({
-            "arm": arm, "index": idx, "task": task["id"], "fault": fault,
+            "arm": arm, "index": idx, "task": task["id"], "fault": fault, "relay": transport is not None,
             "breaker": policy, "task_sha256": digest(task_bytes),
             "prompt_sha256": digest(rendered), "skill_sha256": digest(skill) if arm == "C" else None,
         }))
@@ -219,6 +232,7 @@ def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout):
             "--symlink", "cell/config.json", "/input/config.json",
             "--symlink", "cell/task.json", "/input/task.json",
             "--bind", str(cell), "/evidence",
+            *(["--ro-bind", str(transport.socket_path.parent), "/relay"] if transport else []),
             "--chdir", "/tmp", "/node", "/probe/campaign-cell.mjs", "--offline-cell",
         ]
         process_fault = None
@@ -232,17 +246,42 @@ def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout):
     journal, corrupt = receipt_rows(cell / "requests.jsonl")
     meter, ids = reconcile(journal, policy)
     meter["ledger_complete"] = not corrupt and not meter["inconsistent"] and meter["cleanup"]
+    if relay_key is not None:
+        ledger_path = cell / "relay.jsonl"
+        try:
+            egress = [json.loads(line, object_pairs_hook=grade.unique_object)
+                      for line in ledger_path.read_bytes().splitlines()] if ledger_path.exists() else []
+            admitted = {r["request"]: r["requestSha256"] for r in journal if r["event"] == "admitted"}
+            opened = {r["request"]: r["body_sha256"] for r in egress if r["event"] == "opened"}
+            egress_bad = (len(opened) != sum(r["event"] == "opened" for r in egress)
+                          or any(admitted.get(n) != h for n, h in opened.items())
+                          or any(r["request"] not in opened for r in egress if r["event"] in ("http", "eof")))
+            settled = {r["request"] for r in journal if r["event"] == "settled"}
+            returned = {r["request"] for r in egress if r["event"] == "eof"}
+            egress_bad |= not settled <= returned
+            meter["egress_opened"] = len(opened)
+            meter["egress_eof"] = len(returned)
+            meter["egress_errors"] = sum(r["event"] == "relay_error" for r in egress)
+            meter["egress_timeouts"] = sum(r.get("reason") == "timeout" for r in egress)
+            meter["ledger_complete"] &= not egress_bad
+            meter["inconsistent"] |= egress_bad
+        except (OSError, KeyError, ValueError, TypeError):
+            meter["ledger_complete"] = False
+            meter["inconsistent"] = True
     starts = [r for r in journal if r["event"] == "start"]
     valid_start = len(starts) == 1 and starts[0]["arm"] == arm and starts[0]["task"] == task["id"] \
         and starts[0]["index"] == idx and starts[0]["session"] == result.get("session") \
         and starts[0]["taskSha256"] == digest(task_bytes) and starts[0]["promptSha256"] == digest(rendered) \
         and starts[0]["skillSha256"] == (digest(skill) if arm == "C" else None)
     status = result.get("status")
+    if status == "no_score" and meter.get("egress_timeouts"):
+        result["reason"] = "relay_timeout"
     if process_fault:
         status, result = "no_score", {"reason": process_fault}
     elif corrupt or meter["inconsistent"] or not meter["cleanup"] or not valid_start \
             or status not in ("complete", "limited", "no_score") \
-            or (status != "no_score" and (meter["unsettled"] or meter["admitted"] != meter["mock_received"])):
+            or (status != "no_score" and (meter["unsettled"] or meter["admitted"] != meter["local_received"]
+                                          or (relay_key is not None and meter["settled"] != meter["egress_eof"]))):
         status, result = "no_score", {"reason": "inconsistent_or_incomplete_journal"}
     known = status != "no_score" and not meter["unsettled"]
     out = {
@@ -259,14 +298,27 @@ def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout):
     return cell, out, ids
 
 
+def checked_module(name, sources):
+    m = ModuleType("campaign_" + name)
+    m.__file__ = str(HERE / name)
+    exec(compile(sources[name], m.__file__, "exec"), m.__dict__)
+    return m
+
+
 def execute(args):
-    global grade
-    bind_hashes, trusted_grader = source_bound(args.expected_head)
-    # Load the validated committed Python source, not a module resolved via
-    # mutable import state or an ignored __pycache__.
-    grade = ModuleType("campaign_grader")
-    grade.__file__ = str(HERE / "grade.py")
-    exec(compile(trusted_grader, grade.__file__, "exec"), grade.__dict__)
+    global grade, relay
+    bind_hashes, sources = source_bound(args.expected_head)
+    grade = checked_module("grade.py", sources)
+    relay = checked_module("nvidia_relay.py", sources)
+    mode = "LIVE" if args.nvidia_live else "RELAY_SYNTHETIC" if args.offline_relay else MODE
+    if mode == "LIVE" and (args.approval is None or args.scenario != "normal"):
+        raise ValueError("exact separate live approval required; no alternate scenarios")
+    if mode != "LIVE" and args.approval is not None:
+        raise ValueError("live approval cannot be supplied to an offline mode")
+    if mode == MODE and args.scenario in ("redirect", "truncated", "charge"):
+        raise ValueError("fault is supported by offline-relay only")
+    if mode == "RELAY_SYNTHETIC" and args.scenario in ("outer_hold", "length", "cap"):
+        raise ValueError("fault is supported by the original offline mock only")
     runtime, node = runtime_path(args.runtime)
     manifest = grade.load_json(HERE / "manifest.json")
     if manifest["status"] != "HOLD_NOT_AUTHORISED" or manifest["provider"]["expenditure_aud"] != 0 \
@@ -276,14 +328,33 @@ def execute(args):
         raise ValueError("unexpected prospective experiment identity")
     state = private_state(args.state)
     order, oracle, fixtures = grade.setup()
-    binding = dict(mode=MODE, candidate=args.expected_head, sources=bind_hashes,
+    binding = dict(mode=mode, candidate=args.expected_head, sources=bind_hashes,
                    scenario=args.scenario, dependency_lock=LOCK, planned_cells=len(order))
+    key = None
+    external = None
+    if mode == "LIVE":
+        home = relay.owner_home()
+        if state != home / ".local" / "state" / "agent-harness-lab" / "pi32-live" \
+                or args.approval.absolute() != state / "approval.json":
+            raise ValueError("live uses the fixed private owner state and approval path")
+        binding["approval_sha256"] = relay.approval_record(args.approval, args.expected_head, bind_hashes)
+    elif mode == "RELAY_SYNTHETIC":
+        key = relay.MOCK_KEY
+        fake = checked_module("nvidia_relay_mock.py", sources)
+        def external(idx, arm, fault):
+            events = []
+            return lambda _timeout: fake.Upstream(idx, arm, fault, relay.MODEL, key, events)
     run = claim(state, binding)
+    if mode == "LIVE":
+        try:
+            key = relay.load_owner_credential()
+        except (ValueError, OSError, subprocess.SubprocessError):
+            key = None
     records = []
     totals = defaultdict(int)
     limiter = manifest["breaker_plan"]
     t0 = monotonic()
-    stop = None
+    stop = "dedicated_credential_unavailable" if mode == "LIVE" and key is None else None
     session_ids = set()
     response_ids = set()
     for idx, (task, arm) in enumerate(order, start=1):
@@ -301,7 +372,8 @@ def execute(args):
             scenario = args.scenario if idx == 2 and args.scenario != "normal" else "none"
             remaining = limiter["including_final_cell_backstop_ms"] - elapsed
             cell, row, ids = execute_cell(run, idx, fixtures[task], arm, scenario, runtime, node, manifest,
-                                         min(remaining, limiter["per_session_timeout_ms"] + 1000) / 1000)
+                                         min(remaining, limiter["per_session_timeout_ms"] + 1000) / 1000,
+                                         key, external)
             if ids & response_ids or row["session"] is not None and row["session"] in session_ids:
                 row.update(status="no_score", reason="duplicate_campaign_identity", answer=None,
                            input=None, output=None, task_read_before_final=None)
@@ -330,7 +402,7 @@ def execute(args):
     report = grade.grade(records, order, oracle, fixtures)
     all_started_ledgers_reconciled = all(row.get("meter", {}).get("ledger_complete") is True
                                          for row in records if row["status"] != "unrun")
-    meta = dict(mode=MODE, binding=binding, records=records, totals=totals, report=report,
+    meta = dict(mode=mode, binding=binding, records=records, totals=totals, report=report,
                 all_started_ledgers_reconciled=all_started_ledgers_reconciled,
                 reported_usage_complete=all_started_ledgers_reconciled and not totals["unknown_usage"],
                 state="stopped" if stop else "closed", reason=stop,
@@ -342,7 +414,11 @@ def execute(args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--offline", action="store_true", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--offline", action="store_true")
+    mode.add_argument("--offline-relay", action="store_true")
+    mode.add_argument("--nvidia-live", action="store_true")
+    parser.add_argument("--approval", type=Path)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--expected-head", required=True)

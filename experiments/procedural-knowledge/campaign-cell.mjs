@@ -2,7 +2,7 @@
 // is the offline loopback control. No route/key configuration or live branch.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, request as socketRequest } from "node:http";
 import { appendFileSync, closeSync, fsyncSync, mkdirSync, mkdtempSync, openSync,
          readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -16,7 +16,7 @@ assert.deepEqual(Object.keys(process.env).filter(k => /KEY|TOKEN|SECRET|PROXY/i.
 const policy = JSON.parse(readFileSync("/input/config.json", "utf8"));
 const { arm, index, fault, breaker: b } = policy;
 assert.ok(["A", "B", "C"].includes(arm));
-assert.ok(["none", "quota", "timeout", "usage", "identity", "route", "cap", "length", "outer_hold"].includes(fault));
+assert.ok(["none", "quota", "timeout", "usage", "identity", "route", "cap", "length", "outer_hold", "redirect", "truncated", "charge"].includes(fault));
 const actualTimeout = fault === "timeout" ? 1200 : b.per_request_timeout_ms;
 const physicalCap = fault === "cap" ? 1 : b.per_session_requests;
 const modelId = "nvidia/nemotron-3.5-lightning-30b-a3b", key = "synthetic-only";
@@ -36,6 +36,8 @@ const cwd = join(dir, "workspace"), profile = join(dir, "profile");
 const taskPath = join(cwd, "task.json");
 const skillPath = join(profile, "skills", "evidence-check", "SKILL.md");
 const ledger = openSync("/evidence/requests.jsonl", "wx", 0o600);
+const evidenceDir = openSync("/evidence", "r");
+try { fsyncSync(evidenceDir); } finally { closeSync(evidenceDir); }
 let seq = 0;
 function write(event, payload = {}) {
   appendFileSync(ledger, JSON.stringify({ seq: ++seq, event, ...payload }) + "\n");
@@ -79,15 +81,61 @@ function tool(id, path) {
     { index: 0, id, type: "function", function: { name: "read", arguments: JSON.stringify({ path }) } },
   ] };
 }
+function observeWire(payload) {
+  const system = payload.messages.filter(m => m.role === "system").map(m => m.content).join("\n");
+  const user = payload.messages.find(m => m.role === "user")?.content.map(part => part.text).join("");
+  if (user !== userPrompt || system.includes("<available_skills>") !== (arm === "C") ||
+      system.includes(skillPath) !== (arm === "C")) stop("treatment_wire_mismatch");
+  if (skill !== null) {
+    const body = skill.match(/^---\n[\s\S]+?\n---\n([\s\S]+)$/)?.[1];
+    if (!body || system.includes(body) || user.includes(body)) stop("skill_body_leakage");
+  }
+  catalogued = system.includes(skillPath);
+  const authorizedReads = new Map();
+  let observedTask = false, observedSkill = false;
+  for (const item of payload.messages) {
+    if (item.role === "assistant") {
+      for (const call of item.tool_calls ?? []) {
+        if (call.function?.name !== "read" || !call.id) continue;
+        try { authorizedReads.set(call.id, JSON.parse(call.function.arguments).path); } catch {}
+      }
+    } else if (item.role === "tool") {
+      const path = authorizedReads.get(item.tool_call_id);
+      if ((path === "task.json" || path === taskPath) && item.content === task) observedTask = true;
+      if (arm === "C" && path === skillPath && item.content === skill) observedSkill = true;
+    }
+  }
+  return { observedTask, observedSkill };
+}
+function forward(req, res, request) {
+  const connection = socketRequest({
+    socketPath: "/relay/provider.sock", method: "POST", path: "/v1/chat/completions",
+    headers: { authorization: "Bearer " + key, "X-Pi32-Ordinal": String(request),
+      "Content-Type": "application/json", "Content-Length": req.headers["content-length"] },
+  }, upstream => {
+    res.writeHead(upstream.statusCode, upstream.headers["content-type"]
+      ? { "Content-Type": upstream.headers["content-type"] } : {});
+    upstream.on("error", () => res.destroy());
+    upstream.on("aborted", () => res.destroy());
+    upstream.pipe(res);
+  });
+  connection.on("error", () => {
+    if (!res.headersSent) res.writeHead(502);
+    res.end();
+  });
+  res.once("close", () => connection.destroy());
+  req.pipe(connection);
+}
 const server = createServer(async (req, res) => {
   const request = ++wire;
-  write("mock_received", { request });
+  write(policy.relay ? "relay_received" : "mock_received", { request });
   try {
     assert.equal(request, admitted);
     assert.equal(req.socket.remoteAddress, "127.0.0.1");
     assert.equal(req.url, "/v1/chat/completions");
     assert.equal(req.method, "POST");
     assert.equal(req.headers.authorization, "Bearer " + key);
+    if (policy.relay) return forward(req, res, request);
     const chunks = [];
     for await (const c of req) chunks.push(c);
     const payload = JSON.parse(Buffer.concat(chunks));
@@ -109,11 +157,9 @@ const server = createServer(async (req, res) => {
     const read = id => payload.messages.find(m => m.role === "tool" && m.tool_call_id === id)?.content;
     if (read("read_task") !== undefined) {
       assert.equal(read("read_task"), task);
-      taskRead = true;
     }
     if (read("read_skill") !== undefined) {
       assert.equal(read("read_skill"), skill);
-      skillDelivered = true;
     }
     if (fault === "quota") {
       res.writeHead(429, { "Content-Type": "application/json", "Retry-After": "0" });
@@ -134,7 +180,7 @@ const server = createServer(async (req, res) => {
     } else if (request === 2 && arm === "C" && index % 2 === 0) {
       delta = tool("read_skill", skillPath);
     } else {
-      assert.equal(taskRead, true);
+      assert.equal(read("read_task"), task);
       delta = { role: "assistant", content: scriptAnswer(read("read_task")) };
       finish = "stop";
     }
@@ -259,8 +305,9 @@ try {
             p.temperature !== 1 || new Headers(init.headers).get("authorization") !== "Bearer " + key) {
           stop("request_identity");
         }
+        const observed = observeWire(p);
         const request = ++admitted;
-        previous = { request, settled: false, status: null, responseId: null, usage: null };
+        previous = { request, settled: false, status: null, responseId: null, usage: null, observed };
         write("admitted", { request, bytes: len, requestSha256: sha(init.body), reserved: p.max_tokens });
         const perRequest = AbortSignal.timeout(Math.min(remaining, actualTimeout));
         const signals = [aborter.signal, perRequest];
@@ -313,6 +360,8 @@ try {
         terminal.usage.totalTokens === previous.usage.input + previous.usage.output &&
         ["toolUse", "stop", "length"].includes(terminal.stopReason)) {
       previous.settled = true;
+      taskRead ||= previous.observed.observedTask;
+      skillDelivered ||= previous.observed.observedSkill;
       settled++;
       write("settled", { request: previous.request, responseId: previous.responseId, stop: terminal.stopReason });
       if (terminal.stopReason === "length") {
