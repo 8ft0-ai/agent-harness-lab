@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
-NETLESS = ["bwrap", "--unshare-net", "--die-with-parent", "--bind", "/", "/", "--"]
+NETLESS = ["bwrap", "--unshare-net", "--die-with-parent", "--bind", "/", "/", "--dev", "/dev", "--"]
 
 
 def load(p):

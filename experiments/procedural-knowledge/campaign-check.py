@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
 HERE = Path(__file__).resolve().parent
-NETLESS = ["bwrap", "--unshare-net", "--die-with-parent", "--bind", "/", "/", "--"]
+NETLESS = ["bwrap", "--unshare-net", "--die-with-parent", "--bind", "/", "/", "--dev", "/dev", "--"]
 
 
 def load(p):

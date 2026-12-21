@@ -11,7 +11,7 @@ Actual tool delivery is tied to parsed native messages: a preceding assistant na
 Fresh staging and watchdog follow [CAMPAIGN.md](CAMPAIGN.md). On the clean exact candidate checkout, exercise the host relay with a synthetic constructor at the HTTPS boundary:
 
 ```sh
-bwrap --unshare-net --die-with-parent --bind / / -- \
+bwrap --unshare-net --die-with-parent --bind / / --dev /dev -- \
   python3 -B experiments/procedural-knowledge/nvidia-check.py --runtime "$fresh_pi_dependencies" --expected-head "$exact_head"
 ```
 
