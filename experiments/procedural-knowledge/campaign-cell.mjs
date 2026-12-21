@@ -1,9 +1,9 @@
-// Stock Pi session used by the campaign launcher. The only installed opener
-// is the offline loopback control. No route/key configuration or live branch.
+// Stock Pi session; only loopback is usable here. The optional host relay is
+// mounted as one private Unix socket; no provider key enters this process.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer, request as socketRequest } from "node:http";
-import { appendFileSync, closeSync, fsyncSync, mkdirSync, mkdtempSync, openSync,
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync, statSync,
          readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -16,7 +16,14 @@ assert.deepEqual(Object.keys(process.env).filter(k => /KEY|TOKEN|SECRET|PROXY/i.
 const policy = JSON.parse(readFileSync("/input/config.json", "utf8"));
 const { arm, index, fault, breaker: b } = policy;
 assert.ok(["A", "B", "C"].includes(arm));
-assert.ok(["none", "quota", "timeout", "usage", "identity", "route", "cap", "length", "outer_hold", "redirect", "truncated", "charge"].includes(fault));
+assert.ok(["none", "quota", "timeout", "usage", "identity", "route", "cap", "length", "outer_hold", "redirect", "truncated", "charge", "reflect_raw", "reflect_escaped", "reflect_split"].includes(fault));
+assert.equal(existsSync("/evidence/relay.jsonl"), false);
+if (policy.relay) {
+  assert.deepEqual(readdirSync("/relay"), ["provider.sock"]);
+  const relayed = statSync("/relay/provider.sock");
+  assert.equal(relayed.isSocket(), true);
+  assert.equal(relayed.mode & 0o777, 0o600);
+}
 const actualTimeout = fault === "timeout" ? 1200 : b.per_request_timeout_ms;
 const physicalCap = fault === "cap" ? 1 : b.per_session_requests;
 const modelId = "nvidia/nemotron-3.5-lightning-30b-a3b", key = "synthetic-only";

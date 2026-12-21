@@ -70,9 +70,12 @@ def approval_record(path, head, sources, now=None):
                   endpoint="https://" + HOST + PATH, model=MODEL, cells=24,
                   provider_entitlement_verified=True, credential_selector=TAG,
                   expenditure_aud=0, paid_fallback=False)
-    if set(p) != {*fields, "not_before_utc", "expires_utc"} or any(
+    if set(p) != {*fields, "not_before_utc", "expires_utc", "owner_decision_ref"} or any(
             type(p[k]) is not type(v) or p[k] != v for k, v in fields.items()):
         raise ValueError("live approval does not bind the exact candidate, free route and one-shot scope")
+    if not isinstance(p["owner_decision_ref"], str) or not re.fullmatch(
+            r"slack:[A-Z0-9]{6,32}:[0-9]{10}\.[0-9]{6}", p["owner_decision_ref"]):
+        raise ValueError("fresh independently recorded owner decision reference required")
     begin, end = (datetime.strptime(p[n], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
                   for n in ("not_before_utc", "expires_utc"))
     current = now or datetime.now(timezone.utc)
@@ -104,10 +107,152 @@ def https_factory(timeout):
     return http.client.HTTPSConnection(HOST, port=443, timeout=timeout, context=ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt"))
 
 
+class UnsafeResponse(ValueError):
+    """Controlled relay failure. Never include upstream fields in the message."""
+
+
+def reject(_=None):
+    raise UnsafeResponse()
+
+
+def check_strings(obj, key, depth=0):
+    if depth > 24:
+        reject()
+    if isinstance(obj, str):
+        text = obj
+        for _ in range(4):
+            if key in text:
+                reject()
+            decoded = re.sub(r"\\+u00([0-7][0-9a-fA-F])", lambda m: chr(int(m[1], 16)), text)
+            if decoded == text:
+                return
+            text = decoded
+        if key in text:
+            reject()
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            check_strings(k, key, depth + 1)
+            check_strings(v, key, depth + 1)
+    elif isinstance(obj, list):
+        for v in obj:
+            check_strings(v, key, depth + 1)
+
+
+def verify_stream(raw, key, output_cap):
+    """Validate whole bounded stream before giving Pi any bytes."""
+    try:
+        if not raw or key.encode() in raw:
+            reject()
+        text = raw.decode("utf8").replace("\r\n", "\n")
+        if "\r" in text or not text.endswith("\n\n"):
+            reject()
+        records = text[:-2].split("\n\n")
+        if not 3 <= len(records) <= 131072 or records[-1] not in ("data: [DONE]", "data:[DONE]"):
+            reject()
+        streams = {}
+        semantics = []
+        finished = None
+        usage = False
+        delivered_id = None
+
+        def add(labels, fragment):
+            if fragment is None:
+                return
+            if not isinstance(fragment, str):
+                reject()
+            semantics.append(fragment)
+            streams.setdefault(labels, []).append(fragment)
+
+        for record in records[:-1]:
+            if not record.startswith("data:") or "\n" in record or len(record) > 1024 * 1024:
+                reject()
+            # Reject other [DONE] records, multi-line data, duplicate keys,
+            # non-JSON constants, unexpected event objects and metadata.
+            p = json.loads(record[5:].strip(), object_pairs_hook=unique, parse_constant=reject)
+            if not isinstance(p, dict) or set(p) - {"id", "model", "object", "created", "choices", "usage",
+                                                     "system_fingerprint", "service_tier"}:
+                reject()
+            check_strings(p, key)
+            ident = p.get("id")
+            if not isinstance(ident, str) or not 0 < len(ident) <= 128 or ident != (delivered_id or ident) \
+                    or p.get("object") != "chat.completion.chunk" or p.get("model") != MODEL \
+                    or type(p.get("created")) is not int or p["created"] < 0 or usage:
+                reject()
+            delivered_id = ident
+            if any(p.get(n) is not None and not isinstance(p[n], str)
+                   for n in ("system_fingerprint", "service_tier")):
+                reject()
+            choices = p.get("choices")
+            if not isinstance(choices, list) or len(choices) > 1 or (not choices and p.get("usage") is None):
+                reject()
+            for one in choices:
+                if not isinstance(one, dict) or set(one) - {"index", "delta", "finish_reason", "logprobs"} \
+                        or type(one.get("index")) is not int or one["index"] != 0 or finished is not None \
+                        or one.get("logprobs") is not None:
+                    reject()
+                delta = one.get("delta")
+                if not isinstance(delta, dict) or set(delta) - {
+                        "role", "content", "reasoning", "reasoning_content", "refusal", "tool_calls"
+                } or delta.get("role") not in (None, "assistant"):
+                    reject()
+                for part in ("content", "reasoning", "reasoning_content", "refusal"):
+                    add((part,), delta.get(part))
+                calls = delta.get("tool_calls")
+                if calls is not None:
+                    if not isinstance(calls, list) or len(calls) > 32:
+                        reject()
+                    for call in calls:
+                        if not isinstance(call, dict) or set(call) - {"index", "id", "type", "function"} \
+                                or type(call.get("index")) is not int or not 0 <= call["index"] < 32 \
+                                or call.get("type") not in (None, "function"):
+                            reject()
+                        n = call["index"]
+                        add(("tool", n, "id"), call.get("id"))
+                        fn = call.get("function")
+                        if fn is not None:
+                            if not isinstance(fn, dict) or set(fn) - {"name", "arguments"}:
+                                reject()
+                            for attr in ("name", "arguments"):
+                                add(("tool", n, attr), fn.get(attr))
+                terminal = one.get("finish_reason")
+                if terminal is not None:
+                    if terminal not in ("stop", "tool_calls", "length", "content_filter"):
+                        reject()
+                    finished = terminal
+            u = p.get("usage")
+            if u is not None:
+                permitted = {"prompt_tokens", "completion_tokens", "total_tokens", "cost",
+                             "prompt_tokens_details", "completion_tokens_details"}
+                if finished is None or not isinstance(u, dict) or set(u) - permitted:
+                    reject()
+                counts = [u.get(f) for f in ("prompt_tokens", "completion_tokens", "total_tokens")]
+                if any(type(n) is not int or not 0 <= n <= 1_000_000 for n in counts) \
+                        or counts[2] != counts[0] + counts[1] or counts[1] > output_cap \
+                        or ("cost" in u and (type(u["cost"]) not in (int, float) or u["cost"] != 0)):
+                    reject()
+                for detail in ("prompt_tokens_details", "completion_tokens_details"):
+                    if u.get(detail) is not None and (not isinstance(u[detail], dict)
+                            or any(type(x) is not int or not 0 <= x <= 1_000_000 for x in u[detail].values())):
+                        reject()
+                usage = True
+        if finished is None or not usage:
+            reject()
+        check_strings("".join(semantics), key)
+        for label, fragments in streams.items():
+            rendered = "".join(fragments)
+            check_strings(rendered, key)
+            if label[-1] == "arguments" and finished == "tool_calls":
+                check_strings(json.loads(rendered, object_pairs_hook=unique, parse_constant=reject), key)
+    except (ValueError, UnicodeError, RecursionError, TypeError, KeyError):
+        # Never carry raw JSON, unexpected metadata or a credential into an exception.
+        raise UnsafeResponse() from None
+
+
 class Relay:
     """Exactly one sequential scoped HTTP stream per admitted request."""
-    def __init__(self, cell, breaker, key, factory=https_factory):
+    def __init__(self, cell, host_cell, breaker, key, factory=https_factory):
         self.cell = cell
+        self.host_cell = host_cell
         self.breaker = breaker
         self.key = key
         self.factory = factory
@@ -117,7 +262,7 @@ class Relay:
         self.stopping = threading.Event()
         self.dir = TemporaryDirectory(prefix="pi32r-")
         self.socket_path = Path(self.dir.name) / "provider.sock"
-        self.rows = cell / "relay.jsonl"
+        self.rows = host_cell / "relay.jsonl"
         self.server = None
         self.worker = None
 
@@ -126,7 +271,7 @@ class Relay:
             file.write((json.dumps(row, separators=(",", ":")) + "\n").encode())
             file.flush()
             os.fsync(file.fileno())
-        d = os.open(self.cell, os.O_RDONLY | os.O_DIRECTORY)
+        d = os.open(self.host_cell, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(d)
         finally:
@@ -188,35 +333,37 @@ class Relay:
                 content_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
                 if content_type != "text/event-stream":
                     raise ValueError("invalid_content_type")
+                raw = bytearray()
+                while not self.stopping.is_set():
+                    chunk = response.read1(8192)
+                    if not chunk:
+                        break
+                    raw.extend(chunk)
+                    if len(raw) > 16 * 1024 * 1024:
+                        raise UnsafeResponse()
+                if self.stopping.is_set():
+                    raise UnsafeResponse()
+                verify_stream(bytes(raw), self.key, self.breaker["per_request_output_tokens"])
+                if self.stopping.is_set():
+                    raise UnsafeResponse()
+                self.record(dict(event="validated", request=ordinal))
                 request.send_response(200)
                 request.send_header("Content-Type", "text/event-stream")
                 request.send_header("Connection", "close")
                 request.send_header("Transfer-Encoding", "chunked")
                 request.end_headers()
                 sent_headers = True
-                total = 0
-                tail = b""
-                while not self.stopping.is_set():
-                    chunk = response.read1(8192)
-                    if not chunk:
-                        if not tail.rstrip().endswith(b"data: [DONE]"):
-                            raise ValueError("missing_stream_terminal")
-                        self.record(dict(event="eof", request=ordinal, bytes=total))
-                        # Closing the downstream without this frame is a transport
-                        # error, not a clean EOF Pi could accept as a tool turn.
-                        request.wfile.write(b"0\r\n\r\n")
-                        request.wfile.flush()
-                        return
-                    total += len(chunk)
-                    tail = (tail + chunk)[-64:]
-                    if total > 16 * 1024 * 1024:  # independent malformed-body guard
-                        raise ValueError("response_bytes")
+                for i in range(0, len(raw), 8192):
+                    chunk = raw[i:i + 8192]
                     request.wfile.write(format(len(chunk), "x").encode() + b"\r\n" + chunk + b"\r\n")
-                    request.wfile.flush()
+                self.record(dict(event="eof", request=ordinal, bytes=len(raw)))
+                request.wfile.write(b"0\r\n\r\n")
+                request.wfile.flush()
             finally:
                 watchdog.cancel()
         except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as err:
-            reason = "timeout" if isinstance(err, TimeoutError) else "transport_or_protocol"
+            reason = ("blocked_response" if isinstance(err, UnsafeResponse) else
+                      "timeout" if isinstance(err, TimeoutError) else "transport_or_protocol")
             self.stopping.set()
             self.record(dict(event="relay_error", request=ordinal, opened=opened, reason=reason))
             if not sent_headers:

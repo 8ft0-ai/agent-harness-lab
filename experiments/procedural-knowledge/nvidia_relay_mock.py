@@ -66,10 +66,24 @@ class Upstream:
             payload = {"id": f"relay-fixture-{self.ordinal}-{tool_number}", "object": "chat.completion.chunk",
                        "created": 1, "model": identity, **event}
             return ("data: " + json.dumps(payload) + "\n\n").encode()
-        chunks = [
-            frame({"choices": [{"index": 0, "delta": delta, "finish_reason": None}]}),
-            frame({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}),
-        ]
+        if self.fault in ("reflect_raw", "reflect_escaped"):
+            parts = [{"role": "assistant", "content": self.key}]
+            finish = "stop"
+        elif self.fault == "reflect_split":
+            mid = len(self.key) // 2
+            first = self.tool("fixture-split", "task.json")
+            first["function"]["arguments"] = '{"path":"' + self.key[:mid]
+            second = {"index": 0, "function": {"arguments": self.key[mid:] + '"}'}}
+            parts = [{"role": "assistant", "tool_calls": [first]}, {"tool_calls": [second]}]
+            finish = "tool_calls"
+        else:
+            parts = [delta]
+        chunks = [frame({"choices": [{"index": 0, "delta": part, "finish_reason": None}]})
+                  for part in parts]
+        chunks.append(frame({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}))
+        if self.fault == "reflect_escaped":
+            escaped = "".join(chr(92) + f"u{ord(c):04x}" for c in self.key).encode()
+            chunks = [chunk.replace(self.key.encode(), escaped) for chunk in chunks]
         if self.fault != "usage":
             usage = {"prompt_tokens": 31, "completion_tokens": 11, "total_tokens": 42}
             if self.fault == "charge":

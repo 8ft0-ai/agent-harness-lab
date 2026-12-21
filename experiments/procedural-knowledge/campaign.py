@@ -18,7 +18,7 @@ REPO = HERE.parents[1]
 MODE = "OFFLINE_SYNTHETIC"
 LOCK = "086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f"
 PACKAGE = "d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff"
-SCENARIOS = ("normal", "quota", "timeout", "usage", "identity", "route", "cap", "length", "outer_hold", "redirect", "truncated", "charge")
+SCENARIOS = ("normal", "quota", "timeout", "usage", "identity", "route", "cap", "length", "outer_hold", "redirect", "truncated", "charge", "reflect_raw", "reflect_escaped", "reflect_split")
 SOURCE_PATHS = (
     "README.md", "CAMPAIGN.md", "SKILL.md", "prompt.txt", "fixtures.json", "oracle.json",
     "manifest.json", "grade.py", "qualify.mjs", "qualify.sh", "freeze.sha256", "campaign-freeze.sha256",
@@ -75,8 +75,9 @@ def private_state(path):
 
 
 def claim(state, binding):
-    identity = binding if binding["mode"] != "LIVE" else {"kind": "pi32-one-shot-live-v1",
-                                                        "campaign": binding["sources"]["manifest.json"]}
+    identity = binding if binding["mode"] != "LIVE" else {
+        "campaign": "agent-harness-lab-32-pi-procedural-knowledge-live-v1"
+    }
     key = digest(canonical(identity))
     run = state / key
     try:
@@ -195,12 +196,17 @@ def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout, 
     policy = manifest["breaker_plan"]
     task_bytes = canonical(task)
     parent_relay = nullcontext(None)
+    host_cell = run / "host-relay" / f"{idx:02d}"
     if relay_key is not None:
+        host_cell.parent.mkdir(mode=0o700, exist_ok=True)
+        host_cell.mkdir(mode=0o700)
+        sync_directory(run)
+        sync_directory(host_cell.parent)
         relay_policy = dict(policy)
         if fault == "timeout":
             relay_policy["per_request_timeout_ms"] = 1200
         kwargs = {} if external_factory is None else {"factory": external_factory(idx, arm, fault)}
-        parent_relay = relay.Relay(cell, relay_policy, relay_key, **kwargs)
+        parent_relay = relay.Relay(cell, host_cell, relay_policy, relay_key, **kwargs)
     with TemporaryDirectory(prefix="cell-input-", dir=run) as staging, parent_relay as transport:
         staged = Path(staging)
         (staged / "task.json").write_bytes(task_bytes)
@@ -247,7 +253,7 @@ def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout, 
     meter, ids = reconcile(journal, policy)
     meter["ledger_complete"] = not corrupt and not meter["inconsistent"] and meter["cleanup"]
     if relay_key is not None:
-        ledger_path = cell / "relay.jsonl"
+        ledger_path = host_cell / "relay.jsonl"
         try:
             egress = [json.loads(line, object_pairs_hook=grade.unique_object)
                       for line in ledger_path.read_bytes().splitlines()] if ledger_path.exists() else []
@@ -263,6 +269,7 @@ def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout, 
             meter["egress_eof"] = len(returned)
             meter["egress_errors"] = sum(r["event"] == "relay_error" for r in egress)
             meter["egress_timeouts"] = sum(r.get("reason") == "timeout" for r in egress)
+            meter["egress_blocked"] = sum(r.get("reason") == "blocked_response" for r in egress)
             meter["ledger_complete"] &= not egress_bad
             meter["inconsistent"] |= egress_bad
         except (OSError, KeyError, ValueError, TypeError):
@@ -276,6 +283,8 @@ def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout, 
     status = result.get("status")
     if status == "no_score" and meter.get("egress_timeouts"):
         result["reason"] = "relay_timeout"
+    if status == "no_score" and meter.get("egress_blocked"):
+        result["reason"] = "relay_blocked_response"
     if process_fault:
         status, result = "no_score", {"reason": process_fault}
     elif corrupt or meter["inconsistent"] or not meter["cleanup"] or not valid_start \
@@ -315,7 +324,7 @@ def execute(args):
         raise ValueError("exact separate live approval required; no alternate scenarios")
     if mode != "LIVE" and args.approval is not None:
         raise ValueError("live approval cannot be supplied to an offline mode")
-    if mode == MODE and args.scenario in ("redirect", "truncated", "charge"):
+    if mode == MODE and args.scenario in ("redirect", "truncated", "charge", "reflect_raw", "reflect_escaped", "reflect_split"):
         raise ValueError("fault is supported by offline-relay only")
     if mode == "RELAY_SYNTHETIC" and args.scenario in ("outer_hold", "length", "cap"):
         raise ValueError("fault is supported by the original offline mock only")
