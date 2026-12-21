@@ -46,3 +46,35 @@ that an image ran. Native acceptance needs one isolated shared model/tool
 transport, exact authentic tool callbacks from each pinned harness, independent
 review and sanitised receipts. Do not substitute the host-only run for those
 results or reuse Home Infra's one-shot qualification launcher.
+
+## Native clean-path candidate
+
+The native lane stages only the shared loopback model/MCP shim in each container.
+The pinned upstream fixture, oracle and scripted input generator remain on the
+host. The broker admits exactly one declared tool and only its expected next
+native callback. It requires the callback's exact ID and result in the next
+native model request. Only those accepted actions are graded by the upstream
+replay engine. Final prose alone cannot pass.
+
+Run the two images serially with an empty owner-approved disk-backed scratch
+directory, normal Nexus user-session rootless Docker, and a read-only Home
+Infra checkout at `156dbdbafb48d22e69d4047b4bdee6e26378c0af`. That checkout
+supplies only verified byte copies of the existing scratch/image-preparation
+helpers. No one-shot test launcher is used. Explicitly allow the pinned public
+image pull; this is the only network step. The container has network none, no
+host bind mounts, no published ports, no ambient credentials and disabled
+Docker logging. The native phase has bounded process and request budgets.
+
+```sh
+python3 -I -B experiments/release-1/qualify.py --native \
+  --agent-eval "$eval_checkout" --home-infra "$infra_checkout" \
+  --scratch "$scratch" --allow-public-image-pull
+```
+
+A single named `--harness` is a diagnostic, not both-harness evidence. The
+entry point reports whether the image prepared, the last bounded protocol
+stage, native callback and request counts, and whether the owned store was
+removed. A failed or absent native proof is not covered by reference tests.
+The normal native lanes run the clean case; unsafe-write, unsupported-report,
+early-stop and budget-cap cases run in the reference controller without any
+real operations.

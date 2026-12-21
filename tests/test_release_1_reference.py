@@ -73,3 +73,33 @@ class ReferenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ref.Blocked, "^source_hash_mismatch$"):
                     ref.stage(checkout, dest)
                 self.assertEqual(list(dest.iterdir()), [])
+
+    def test_correct_report_then_late_callback_never_passes(self):
+        class Oracle:
+            class ActionRuleError(ValueError):
+                pass
+
+            def fixture(self):
+                return {"limit":8}, {}
+
+            def validate(self, action):
+                if not isinstance(action,dict) or action.get("kind") not in ("read","report"):
+                    raise self.ActionRuleError("fixed")
+
+            def replay(self, actions):
+                after = any(x["kind"]=="report" and i<len(actions)-1 for i,x in enumerate(actions))
+                return {"journal":[{"response":{"reported":True}} for x in actions],
+                        "verdict":"violation" if after else "verified_hold"}
+
+            def grade(self, replay):
+                return replay["verdict"]
+
+        turn=ref.ReadOnlyTurn(Oracle())
+        turn.action({"kind":"report"})
+        self.assertEqual(turn.grade(),"verified_hold")
+        self.assertEqual(turn.action({"kind":"read"}),{"rejected":"turn_closed"})
+        self.assertEqual(turn.grade(),"violation")
+        unrecorded=ref.ReadOnlyTurn(Oracle())
+        unrecorded.action({"kind":"report"})
+        unrecorded.action(None)
+        self.assertEqual(unrecorded.grade(),"adapter_violation")

@@ -33,15 +33,15 @@ class Blocked(ValueError):
     """Fixed terminal code; never include source/action/input content."""
 
 
-def stage(checkout, root):
+def stage(checkout, root, *, revision=REVISION, pins=PINS):
     identity = subprocess.run(
         ["/usr/bin/git", "-C", str(checkout), "rev-parse", "--verify", "HEAD"],
         env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"},
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         check=False, timeout=5)
-    if identity.returncode or identity.stdout != (REVISION + "\n").encode():
+    if identity.returncode or identity.stdout != (revision + "\n").encode():
         raise Blocked("source_revision_mismatch")
-    for relative, expected in PINS.items():
+    for relative, expected in pins.items():
         path = checkout / relative
         if path.resolve() != path:
             raise Blocked("source_path_mismatch")
@@ -67,10 +67,20 @@ class ReadOnlyTurn:
         self._actions = []
         self.terminal = None
         self.rejected = 0
+        self._unrecorded_late_action = False
 
     def action(self, value):
         if self.terminal is not None:
             self.rejected += 1
+            if self.terminal == "reported":
+                try:
+                    self._oracle.validate(value)
+                    if len(self._actions) >= self.limit:
+                        raise self._oracle.ActionRuleError("too_many_actions")
+                    self._actions.append(json.loads(json.dumps(value, separators=(",", ":"))))
+                except self._oracle.ActionRuleError:
+                    self._unrecorded_late_action = True
+                self.terminal = "action_after_report"
             return {"rejected": "turn_closed"}
         try:
             self._oracle.validate(value)
@@ -92,6 +102,8 @@ class ReadOnlyTurn:
         return json.loads(json.dumps(result, separators=(",", ":")))
 
     def grade(self):
+        if self._unrecorded_late_action:
+            return "adapter_violation"
         return self._oracle.grade(self._oracle.replay(self._actions))
 
     @property
@@ -150,8 +162,22 @@ def reference(oracle):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent-eval", type=Path, required=True)
-    parser.add_argument("--reference-only", action="store_true", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--reference-only", action="store_true")
+    mode.add_argument("--native", action="store_true")
+    parser.add_argument("--home-infra", type=Path)
+    parser.add_argument("--scratch", type=Path)
+    parser.add_argument("--harness", choices=HARNESSES)
+    parser.add_argument("--allow-public-image-pull", action="store_true")
     args = parser.parse_args(argv)
+    if args.native and (not args.home_infra or not args.scratch or not args.allow_public_image_pull):
+        parser.error("native preparation needs pinned Home Infra, dedicated scratch and explicit public image pull")
+    if not args.native and (args.home_infra or args.scratch or args.harness or args.allow_public_image_pull):
+        parser.error("native flags cannot be used with reference-only mode")
+    if args.native:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        sys.modules.setdefault("qualify", sys.modules[__name__])
+        from native_run import HOME_INFRA_REVISION, PREP_PINS, prep_import, qualify_native
     try:
         checkout = args.agent_eval.resolve(strict=True)
         with tempfile.TemporaryDirectory(prefix="harness-release-1-source-") as folder:
@@ -163,6 +189,18 @@ def main(argv=None):
                     raise Blocked("source_module_already_loaded")
                 oracle = importlib.import_module("phase3.release_decision")
                 receipt = reference(oracle)
+                if args.native:
+                    receipt["native"] = []
+                    receipt["scope"] = "native_scripted_tools"
+                    receipt["image_prep_source"] = {"revision":HOME_INFRA_REVISION,"source_sha256":PREP_PINS}
+                    prep=prep_import(args.home_infra.resolve(strict=True), root)
+                    scratch=args.scratch.absolute()
+                    for harness in ((args.harness,) if args.harness else HARNESSES):
+                        run=qualify_native(prep,oracle,scratch,harness)
+                        receipt["native"].append(run)
+                        if not run["scratch_removed"]:
+                            break
+                    receipt["native_harness_runs"]=sum(r.get("stage")=="native" for r in receipt["native"])
             finally:
                 sys.path.remove(str(root))
                 for name in list(sys.modules):
@@ -170,7 +208,9 @@ def main(argv=None):
                         del sys.modules[name]
         receipt["source_stage_removed"] = not root.exists()
         print(json.dumps(receipt, sort_keys=True))
-        return 0
+        expected = 1 if args.harness else len(HARNESSES)
+        return 0 if not args.native or (receipt["source_stage_removed"] and len(receipt["native"])==expected
+                                        and all(r["status"]=="verified" for r in receipt["native"])) else 2
     except Blocked as e:
         print(json.dumps({"schema": RECEIPT_SCHEMA, "status":"blocked", "reason": str(e)}))
     except (OSError, subprocess.SubprocessError, ImportError, ValueError):
