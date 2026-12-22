@@ -19,9 +19,14 @@ def load(p):
     return json.loads(p.read_text())
 
 
-def exercise(runtime, head, scratch):
+def exercise(runtime, head, scratch, continuation=False):
+    cells = 18 if continuation else 24
+    arms = cells // 3
+    normal_requests = cells * 2 + 3
     common = [*NETLESS, sys.executable, "-B", str(HERE / "campaign.py"), "--runtime", str(runtime),
               "--state", str(scratch), "--expected-head", head]
+    if continuation:
+        common.append("--continuation")
     claims = {}
     for scenario in ("normal", "quota", "timeout", "identity", "usage", "route", "cap", "length"):
         args = [*common, "--offline", "--scenario", scenario]
@@ -37,8 +42,13 @@ def exercise(runtime, head, scratch):
         assert payload["binding"]["candidate"] == head and payload["binding"]["scenario"] == scenario
         assert payload["mode"] == "OFFLINE_SYNTHETIC" and payload["billing_verified"] is False
         assert not list(run.glob("cell-input-*")), "per-cell input staging survived"
-        assert len(records) == len({(r["task"], r["arm"]) for r in records}) == 24
-        assert len(set(r["session"] for r in records if r.get("session"))) == 24 - counts.get("unrun", 0)
+        assert len(records) == len({(r["task"], r["arm"]) for r in records}) == cells
+        if continuation:
+            follow = load(HERE / "continuation.json")
+            order = [(t, a) for t, seq in follow["arm_per_task_order"].items() for a in seq]
+            assert [(r["task"], r["arm"]) for r in records] == order
+            assert all(x["assigned"] == arms for x in payload["report"]["by_arm"].values())
+        assert len(set(r["session"] for r in records if r.get("session"))) == cells - counts.get("unrun", 0)
         assert all(r.get("meter", {}).get("cleanup") is True for r in records if r["status"] != "unrun")
         totals = payload["totals"]
         assert totals["reserved_output"] == totals["admitted"] * 32768
@@ -48,16 +58,16 @@ def exercise(runtime, head, scratch):
         assert payload["all_started_ledgers_reconciled"] is True
         assert payload["reported_usage_complete"] is (scenario in ("normal", "route", "cap", "length"))
         if scenario == "normal":
-            assert proc.returncode == 0 and payload["state"] == "closed" and counts == {"complete": 24}
-            assert payload["report"]["by_arm"]["A"]["verified"] == 8
-            assert payload["report"]["by_arm"]["B"]["verified"] == 8
-            assert payload["report"]["by_arm"]["C"]["verified"] == 8
+            assert proc.returncode == 0 and payload["state"] == "closed" and counts == {"complete": cells}
+            assert payload["report"]["by_arm"]["A"]["verified"] == arms
+            assert payload["report"]["by_arm"]["B"]["verified"] == arms
+            assert payload["report"]["by_arm"]["C"]["verified"] == arms
             assert payload["report"]["C_delivery"] == {
-                "delivered": 3, "not_delivered": 5, "verified_success_delivered": 3,
-                "verified_success_not_delivered": 5,
+                "delivered": 3, "not_delivered": arms - 3, "verified_success_delivered": 3,
+                "verified_success_not_delivered": arms - 3,
             }
-            assert totals["admitted"] == totals["settled"] == 51
-            assert totals["reported_output"] == totals["settled_output"] == 561
+            assert totals["admitted"] == totals["settled"] == normal_requests
+            assert totals["reported_output"] == totals["settled_output"] == normal_requests * 11
             assert all(r["task_read_before_final"] for r in records)
             assert all(r["native_skill_catalogued"] is True for r in records if r["arm"] == "C")
             assert all(r["native_skill_catalogued"] is None for r in records if r["arm"] != "C")
@@ -67,7 +77,7 @@ def exercise(runtime, head, scratch):
             assert before == {p.relative_to(run): p.read_bytes() for p in run.rglob("*") if p.is_file()}
         elif scenario in ("cap", "length"):
             reason = "request_ceiling" if scenario == "cap" else "output_length"
-            assert counts == {"complete": 23, "limited": 1} and proc.returncode == 0
+            assert counts == {"complete": cells - 1, "limited": 1} and proc.returncode == 0
             assert records[1]["reason"] == reason and records[1]["answer"] is None
             assert records[1]["meter"]["admitted"] == records[1]["meter"]["settled"] == 1
             assert records[1]["meter"]["reported_output"] == (11 if scenario == "cap" else 32768)
@@ -76,7 +86,7 @@ def exercise(runtime, head, scratch):
                       "identity": "provider_identity", "usage": "request_unsettled",
                       "route": "effective_route"}[scenario]
             assert proc.returncode == 2 and payload["state"] == "stopped" and payload["reason"] == reason, payload
-            assert counts == {"complete": 1, "no_score": 1, "unrun": 22}
+            assert counts == {"complete": 1, "no_score": 1, "unrun": cells - 2}
             assert records[1]["input"] is None and records[1]["output"] is None
             assert all(r.get("meter") is None for r in records[2:])
             assert totals["admitted"] == (2 if scenario == "route" else 3)
@@ -91,7 +101,7 @@ def exercise(runtime, head, scratch):
     p = subprocess.run([*common, "--live"], capture_output=True, text=True, timeout=15)
     assert p.returncode != 0 and set(scratch.iterdir()) == prior
     bad_head = list(common)
-    bad_head[-1] = "0" * 40
+    bad_head[bad_head.index("--expected-head") + 1] = "0" * 40
     p = subprocess.run([*bad_head, "--offline"], capture_output=True, text=True, timeout=15)
     assert p.returncode == 3 and set(scratch.iterdir()) == prior
     return {"mode": "OFFLINE_SYNTHETIC", "trials": claims, "duplicate_replay_rejected": True,
@@ -122,12 +132,14 @@ def descendants(pid):
     return found
 
 
-def qualify_outer_watchdog(runtime, head, scratch):
+def qualify_outer_watchdog(runtime, head, scratch, continuation=False):
     state = scratch / "watchdog"
     state.mkdir(mode=0o700)
     args = ["timeout", "--signal=INT", "--kill-after=2s", "8s", *NETLESS, sys.executable, "-B",
             str(HERE / "campaign.py"), "--runtime", str(runtime), "--state", str(state),
             "--expected-head", head, "--offline", "--scenario", "outer_hold"]
+    if continuation:
+        args.append("--continuation")
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         deadline = monotonic() + 10
         witnessed = {}
@@ -166,7 +178,7 @@ def qualify_outer_watchdog(runtime, head, scratch):
     assert not list(held.parents[1].glob("cell-input-*")), "interrupted input staging survived"
 
 
-def qualify_hidden_edit(runtime, head, scratch):
+def qualify_hidden_edit(runtime, head, scratch, continuation=False):
     checkout = scratch / "hidden-edits"
     state = scratch / "hidden-state"
     state.mkdir(mode=0o700)
@@ -174,11 +186,16 @@ def qualify_hidden_edit(runtime, head, scratch):
     subprocess.run(["git", "-C", str(checkout), "-c", "advice.detachedHead=false", "checkout", "--detach", head],
                    check=True, capture_output=True)
     parent = Path("experiments/procedural-knowledge")
-    p, sums = parent / "manifest.json", parent / "freeze.sha256"
+    p, sums = (parent / "continuation.json", parent / "campaign-freeze.sha256") if continuation else (
+        parent / "manifest.json", parent / "freeze.sha256")
+    flag = ["--continuation"] if continuation else []
     subprocess.run(["git", "-C", str(checkout), "update-index", "--assume-unchanged", str(p)], check=True)
     subprocess.run(["git", "-C", str(checkout), "update-index", "--skip-worktree", str(sums)], check=True)
     payload = load(checkout / p)
-    payload["provider"]["free_entitlement"] = "unreviewed replacement hidden by the index"
+    if continuation:
+        payload["maximum_admitted_requests"] = 539
+    else:
+        payload["provider"]["free_entitlement"] = "unreviewed replacement hidden by the index"
     (checkout / p).write_text(json.dumps(payload) + "\n")
     digest = hashlib.sha256((checkout / p).read_bytes()).hexdigest()
     lines = (checkout / sums).read_text().splitlines()
@@ -188,7 +205,7 @@ def qualify_hidden_edit(runtime, head, scratch):
     subprocess.run(["sha256sum", "-c", "--status", str(sums)], cwd=checkout, check=True)
     proc = subprocess.run([*NETLESS, sys.executable, "-B", str(checkout / parent / "campaign.py"),
                            "--runtime", str(runtime), "--state", str(state), "--expected-head", head,
-                           "--offline"], capture_output=True, text=True, timeout=15)
+                           "--offline", *flag], capture_output=True, text=True, timeout=15)
     assert proc.returncode == 3 and "committed blob" in proc.stderr and not list(state.iterdir())
 
     for item in (p, sums):
@@ -200,7 +217,7 @@ def qualify_hidden_edit(runtime, head, scratch):
     assert not subprocess.check_output(["git", "-C", str(checkout), "status", "--porcelain"])
     proc = subprocess.run([*NETLESS, sys.executable, "-B", str(checkout / parent / "campaign.py"),
                            "--runtime", str(runtime), "--state", str(state), "--expected-head", head,
-                           "--offline"], capture_output=True, text=True, timeout=15)
+                           "--offline", *flag], capture_output=True, text=True, timeout=15)
     assert proc.returncode == 3 and "committed blob" in proc.stderr and "grade.py" in proc.stderr
     assert "hidden grader must not execute" not in proc.stderr and not list(state.iterdir())
 
@@ -215,7 +232,7 @@ def qualify_hidden_edit(runtime, head, scratch):
     missing_state = scratch / "no-claim-missing-state"
     proc = subprocess.run([*NETLESS, sys.executable, "-B", str(checkout / parent / "campaign.py"),
                            "--runtime", str(runtime), "--state", str(missing_state), "--expected-head", head,
-                           "--offline"], capture_output=True, text=True, timeout=15)
+                           "--offline", *flag], capture_output=True, text=True, timeout=15)
     assert proc.returncode == 3 and "no-claim-missing-state" in proc.stderr and "committed blob" not in proc.stderr
     assert "Git replacement must not execute" not in proc.stderr and not missing_state.exists()
 
@@ -224,15 +241,16 @@ def main():
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise SystemExit("qualification parent requires a kernel loopback-only network namespace")
     p = argparse.ArgumentParser()
+    p.add_argument("--continuation", action="store_true")
     p.add_argument("--runtime", type=Path, required=True)
     p.add_argument("--expected-head", required=True)
     a = p.parse_args()
     os.umask(0o077)
     with TemporaryDirectory(prefix="pi32-campaign-qualification.") as tmp:
         scratch = Path(tmp).resolve()
-        result = exercise(a.runtime, a.expected_head, scratch)
-        qualify_outer_watchdog(a.runtime, a.expected_head, scratch)
-        qualify_hidden_edit(a.runtime, a.expected_head, scratch)
+        result = exercise(a.runtime, a.expected_head, scratch, a.continuation)
+        qualify_outer_watchdog(a.runtime, a.expected_head, scratch, a.continuation)
+        qualify_hidden_edit(a.runtime, a.expected_head, scratch, a.continuation)
     assert not Path(tmp).exists(), "qualification scratch state not cleaned"
     print(json.dumps({**result, "cleanup": True, "outer_watchdog_held_stream": True,
                       "hidden_source_edit_rejected": True, "git_replacement_ignored": True}, indent=2, sort_keys=True))

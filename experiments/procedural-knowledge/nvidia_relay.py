@@ -21,6 +21,9 @@ PATH = "/v1/chat/completions"
 MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 TAG = "harness-lab-release-1-nvidia"
 PLAN = "pi32-live-approval-v1"
+CONTINUATION_PLAN = "pi32-live-approval-v2-six-untouched"
+CONTINUATION_PRIOR = "ea229dec6ea6b55356fb1c03d7732d7614ac4451cf803546df2d3dd1dc16d6f1"
+CONTINUATION_PLAN_DECISION = (1797912498, 450739)
 OWNER = "jan"
 MOCK_KEY = "fixture-not-an-nvidia-credential"
 
@@ -62,23 +65,31 @@ def unique(pairs):
     return d
 
 
-def approval_record(path, head, sources, now=None):
+def approval_record(path, head, sources, now=None, *, continuation=False):
     """The owner writes this locally only after separate exact live approval."""
     raw = owner_bytes(path, 8192)
     p = json.loads(raw, object_pairs_hook=unique)
-    fields = dict(kind=PLAN, candidate=head, sources=sources, mode="LIVE",
-                  endpoint="https://" + HOST + PATH, model=MODEL, cells=24,
+    fields = dict(kind=CONTINUATION_PLAN if continuation else PLAN, candidate=head, sources=sources, mode="LIVE",
+                  endpoint="https://" + HOST + PATH, model=MODEL, cells=18 if continuation else 24,
                   provider_entitlement_verified=True, credential_selector=TAG,
                   expenditure_aud=0, paid_fallback=False)
+    if continuation:
+        fields["prior_closeout_sha256"] = CONTINUATION_PRIOR
     if set(p) != {*fields, "not_before_utc", "expires_utc", "owner_decision_ref"} or any(
             type(p[k]) is not type(v) or p[k] != v for k, v in fields.items()):
         raise ValueError("live approval does not bind the exact candidate, free route and one-shot scope")
     if not isinstance(p["owner_decision_ref"], str) or not re.fullmatch(
             r"slack:[A-Z0-9]{6,32}:[0-9]{10}\.[0-9]{6}", p["owner_decision_ref"]):
         raise ValueError("fresh independently recorded owner decision reference required")
+    if continuation:
+        decision = tuple(map(int, p["owner_decision_ref"].rsplit(":", 1)[-1].split(".")))
+        if not p["owner_decision_ref"].startswith("slack:C0CU7A94VK8:") or decision <= CONTINUATION_PLAN_DECISION:
+            raise ValueError("a separate live decision after the continuation plan is required")
     begin, end = (datetime.strptime(p[n], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
                   for n in ("not_before_utc", "expires_utc"))
     current = now or datetime.now(timezone.utc)
+    if continuation and decision[0] + decision[1] / 1_000_000 > current.timestamp():
+        raise ValueError("live approval reference cannot be in the future")
     if not (begin <= current < end) or (end - begin).total_seconds() > 8 * 3600:
         raise ValueError("live approval not current or outside maximum window")
     return sha(raw)

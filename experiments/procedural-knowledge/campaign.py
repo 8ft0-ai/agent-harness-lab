@@ -16,6 +16,10 @@ from types import ModuleType
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 MODE = "OFFLINE_SYNTHETIC"
+ORIGINAL_CAMPAIGN = "agent-harness-lab-32-pi-procedural-knowledge-live-v1"
+CONTINUATION_CAMPAIGN = "agent-harness-lab-32-pi-procedural-knowledge-live-v2-six-untouched"
+PRIOR_CLOSEOUT_SHA = "ea229dec6ea6b55356fb1c03d7732d7614ac4451cf803546df2d3dd1dc16d6f1"
+EXCLUDED_TASKS = ("catalog-rollout", "restore-audit")
 LOCK = "086f3e24ab779ce15f29486cfe832d925dfa2bd263fedf141b3be5f371c9322f"
 PACKAGE = "d7b94e17527d6231d819e1aa7b0ec6a4663fad62bf092466567477444f4a2cff"
 SCENARIOS = ("normal", "quota", "timeout", "usage", "identity", "route", "cap", "length", "outer_hold", "redirect", "truncated", "charge", "reflect_raw", "reflect_escaped", "reflect_split")
@@ -24,6 +28,7 @@ SOURCE_PATHS = (
     "manifest.json", "grade.py", "qualify.mjs", "qualify.sh", "freeze.sha256", "campaign-freeze.sha256",
     "campaign.py", "campaign-cell.mjs", "campaign-check.py", "NVIDIA.md",
     "nvidia_relay.py", "nvidia_relay_mock.py", "nvidia-check.py", "nvidia-parity-check.py", "NVIDIA-INCIDENT.md", "nvidia-offline-incident.json",
+    "continuation.json", "CONTINUATION.md",
 )
 GOVERNING_PATHS = ("AGENTS.md", "SECURITY.md", "harnesses/pi/npm/package.json", "harnesses/pi/npm/package-lock.json")
 
@@ -74,11 +79,14 @@ def private_state(path):
     return path
 
 
+def live_claim_key(continuation=False):
+    campaign = CONTINUATION_CAMPAIGN if continuation else ORIGINAL_CAMPAIGN
+    return digest(canonical({"campaign": campaign}))
+
+
 def claim(state, binding):
-    identity = binding if binding["mode"] != "LIVE" else {
-        "campaign": "agent-harness-lab-32-pi-procedural-knowledge-live-v1"
-    }
-    key = digest(canonical(identity))
+    key = (digest(canonical(binding)) if binding["mode"] != "LIVE"
+           else live_claim_key(binding.get("continuation") is True))
     run = state / key
     try:
         run.mkdir(mode=0o700)
@@ -89,7 +97,47 @@ def claim(state, binding):
     return run
 
 
-def source_bound(head):
+def verify_prior_campaign(state, prior_sha=PRIOR_CLOSEOUT_SHA):
+    """Check the previous immutable claim by exact digest, never reopen or modify it."""
+    old = private_state(state / live_claim_key())
+    raw = relay.owner_bytes(old / "closeout.json", 256 * 1024)
+    if digest(raw) != prior_sha:
+        raise ValueError("original campaign closeout does not match the frozen continuation")
+    binding = json.loads(relay.owner_bytes(old / "binding.json", 8192), object_pairs_hook=grade.unique_object)
+    if binding.get("mode") != "LIVE" or binding.get("planned_cells") != 24:
+        raise ValueError("original campaign binding not verified")
+
+
+def select_continuation(manifest, order, oracle, fixtures):
+    """Keep original relative order exactly and grade only the six untouched tasks."""
+    follow = grade.load_json(HERE / "continuation.json")
+    expected_order = [(task, arm) for task, arm in order if task not in EXCLUDED_TASKS]
+    if (follow["kind"] != CONTINUATION_CAMPAIGN or follow["prior_closeout_sha256"] != PRIOR_CLOSEOUT_SHA
+            or follow["status"] != "HOLD_NOT_AUTHORISED" or follow["excluded_tasks"] != list(EXCLUDED_TASKS)
+            or follow["original_manifest_sha256"] != sha(HERE / "manifest.json")
+            or [(task, arm) for task, seq in follow["arm_per_task_order"].items() for arm in seq] != expected_order
+            or len(expected_order) != 18):
+        raise ValueError("unexpected continuation selection or order")
+    policy = dict(manifest["breaker_plan"])
+    expected_cap = len(expected_order) * policy["per_session_requests"]
+    if (follow["maximum_admitted_requests"] != expected_cap or
+            follow["maximum_reserved_output_tokens"] != expected_cap * policy["per_request_output_tokens"]):
+        raise ValueError("unexpected continuation budget")
+    # Scale only the campaign-wide envelopes; retain the full final-cell
+    # window and outer backstop margin.
+    timing = {key: follow[key] for key in ("no_new_cell_after_ms", "including_final_cell_backstop_ms",
+                                           "supervisor_backstop_ms")}
+    if timing != {"no_new_cell_after_ms": 13500000, "including_final_cell_backstop_ms": 15300000,
+                  "supervisor_backstop_ms": 16800000}:
+        raise ValueError("unexpected continuation timing bound")
+    policy.update(maximum_admitted_requests=follow["maximum_admitted_requests"],
+                  maximum_reserved_output_tokens=follow["maximum_reserved_output_tokens"], **timing)
+    manifest = dict(manifest, breaker_plan=policy)
+    return manifest, expected_order, {k: v for k, v in oracle.items() if k not in EXCLUDED_TASKS}, {
+        k: v for k, v in fixtures.items() if k not in EXCLUDED_TASKS}
+
+
+def source_bound(head, continuation=False):
     if len(head) != 40 or git("rev-parse", "HEAD") != head or git("status", "--porcelain"):
         raise ValueError("use a clean checkout of the exact authorised test head")
     # git status alone omits entries tagged assume-unchanged or skip-worktree.
@@ -108,7 +156,10 @@ def source_bound(head):
         subprocess.run(["sha256sum", "--check", "--status", str(HERE / name)], cwd=REPO, check=True)
     if set(modules) != {"grade.py", "nvidia_relay.py", "nvidia_relay_mock.py"}:
         raise ValueError("missing committed launcher modules")
-    return {name: sha(HERE / name) for name in ("freeze.sha256", "campaign-freeze.sha256", "manifest.json")}, modules
+    bound = ["freeze.sha256", "campaign-freeze.sha256", "manifest.json"]
+    if continuation:
+        bound.append("continuation.json")
+    return {name: sha(HERE / name) for name in bound}, modules
 
 
 def runtime_path(raw):
@@ -319,12 +370,14 @@ def checked_module(name, sources):
 
 def execute(args):
     global grade, relay
-    bind_hashes, sources = source_bound(args.expected_head)
+    bind_hashes, sources = source_bound(args.expected_head, args.continuation)
     grade = checked_module("grade.py", sources)
     relay = checked_module("nvidia_relay.py", sources)
     mode = "LIVE" if args.nvidia_live else "RELAY_SYNTHETIC" if args.offline_relay else MODE
     if mode == "LIVE" and (args.approval is None or args.scenario != "normal"):
         raise ValueError("exact separate live approval required; no alternate scenarios")
+    if mode == "LIVE" and not args.continuation:
+        raise ValueError("original live campaign permanently retired; continuation only")
     if mode != "LIVE" and args.approval is not None:
         raise ValueError("live approval cannot be supplied to an offline mode")
     if mode == MODE and args.scenario in ("redirect", "truncated", "charge", "reflect_raw", "reflect_escaped", "reflect_split"):
@@ -340,8 +393,12 @@ def execute(args):
         raise ValueError("unexpected prospective experiment identity")
     state = private_state(args.state)
     order, oracle, fixtures = grade.setup()
+    if args.continuation:
+        manifest, order, oracle, fixtures = select_continuation(manifest, order, oracle, fixtures)
     binding = dict(mode=mode, candidate=args.expected_head, sources=bind_hashes,
                    scenario=args.scenario, dependency_lock=LOCK, planned_cells=len(order))
+    if args.continuation:
+        binding.update(continuation=True, prior_closeout_sha256=PRIOR_CLOSEOUT_SHA)
     credential = None
     synthetic_factory = None
     if mode == "LIVE":
@@ -349,9 +406,11 @@ def execute(args):
             raise ValueError("live launch requires the exact Nexus host outside offline qualification")
         home = relay.owner_home()
         if state != home / ".local" / "state" / "agent-harness-lab" / "pi32-live" \
-                or args.approval.absolute() != state / "approval.json":
+                or args.approval.absolute() != state / "approval-continuation.json":
             raise ValueError("live uses the fixed private owner state and approval path")
-        binding["approval_sha256"] = relay.approval_record(args.approval, args.expected_head, bind_hashes)
+        verify_prior_campaign(state)
+        binding["approval_sha256"] = relay.approval_record(
+            args.approval, args.expected_head, bind_hashes, continuation=True)
     elif mode == "RELAY_SYNTHETIC":
         credential = relay.MOCK_KEY
         fake = checked_module("nvidia_relay_mock.py", sources)
@@ -434,6 +493,8 @@ def main():
     mode.add_argument("--offline", action="store_true")
     mode.add_argument("--offline-relay", action="store_true")
     mode.add_argument("--nvidia-live", action="store_true")
+    parser.add_argument("--continuation", action="store_true",
+                        help="six untouched tasks only; original live campaign remains retired")
     parser.add_argument("--approval", type=Path)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)

@@ -21,7 +21,10 @@ def load(p):
     return json.loads(p.read_bytes())
 
 
-def invoke(common, scratch):
+def invoke(common, scratch, continuation=False):
+    cells = 18 if continuation else 24
+    arms = cells // 3
+    requests = cells * 2 + 3
     results = {}
     for scenario in ("normal", "quota", "redirect", "identity", "usage", "timeout", "route", "truncated", "charge",
                      "reflect_raw", "reflect_escaped", "reflect_split"):
@@ -33,24 +36,29 @@ def invoke(common, scratch):
         totals = x["totals"]
         counts = dict(Counter(r["status"] for r in x["records"]))
         assert x["mode"] == "RELAY_SYNTHETIC" and x["billing_verified"] is False
+        if continuation:
+            follow = load(HERE / "continuation.json")
+            assert [(r["task"], r["arm"]) for r in x["records"]] == [
+                (task, arm) for task, seq in follow["arm_per_task_order"].items() for arm in seq]
+            assert all(v["assigned"] == arms for v in x["report"]["by_arm"].values())
         assert totals["reserved_output"] == 32768 * totals["admitted"]
         assert not list(run.glob("cell-input-*"))
         assert not list(run.glob("[0-9][0-9]/relay.jsonl"))
         assert (run / "host-relay/01/relay.jsonl").is_file()
         if scenario == "normal":
-            assert counts == {"complete": 24} and p.returncode == 0
-            assert totals["egress_opened"] == totals["egress_eof"] == totals["admitted"] == totals["settled"] == 51
-            assert totals["reported_input"] == 1581 and totals["reported_output"] == 561
+            assert counts == {"complete": cells} and p.returncode == 0
+            assert totals["egress_opened"] == totals["egress_eof"] == totals["admitted"] == totals["settled"] == requests
+            assert totals["reported_input"] == 31 * requests and totals["reported_output"] == 11 * requests
             cs = x["report"]["C_delivery"]
-            assert cs["delivered"] == 3 and cs["not_delivered"] == 5
-            assert {a: r["verified"] for a, r in x["report"]["by_arm"].items()} == {"A": 8, "B": 8, "C": 8}
+            assert cs["delivered"] == 3 and cs["not_delivered"] == arms - 3
+            assert {a: r["verified"] for a, r in x["report"]["by_arm"].items()} == {a: arms for a in "ABC"}
             assert all(r["task_read_before_final"] for r in x["records"])
             before = (run / "closeout.json").read_bytes()
             dupe = subprocess.run([*common, "--offline-relay"], text=True, capture_output=True, timeout=15)
             assert dupe.returncode == 3 and "already claimed" in dupe.stderr
             assert before == (run / "closeout.json").read_bytes()
         else:
-            assert p.returncode == 2 and counts == {"complete": 1, "no_score": 1, "unrun": 22}, (scenario, x["reason"], totals)
+            assert p.returncode == 2 and counts == {"complete": 1, "no_score": 1, "unrun": cells - 2}, (scenario, x["reason"], totals)
             failed = x["records"][1]
             assert failed["answer"] is None and failed["input"] is None and failed["output"] is None
             assert totals["egress_opened"] == (2 if scenario == "route" else 3), (scenario, totals)
@@ -73,8 +81,10 @@ def invoke(common, scratch):
     return results
 
 
-def approval_tests(common, scratch, head):
+def approval_tests(common, scratch, head, continuation=False):
     paths = ("freeze.sha256", "campaign-freeze.sha256", "manifest.json")
+    if continuation:
+        paths += ("continuation.json",)
     hashes = {p: hashlib.sha256((HERE / p).read_bytes()).hexdigest() for p in paths}
     mod = ModuleType("static_test_relay")
     exec(compile((HERE / "nvidia_relay.py").read_bytes(), str(HERE / "nvidia_relay.py"), "exec"), mod.__dict__)
@@ -112,17 +122,22 @@ def approval_tests(common, scratch, head):
                    not_before_utc="2026-12-21T01:00:00Z", expires_utc="2026-12-21T03:00:00Z",
                    owner_decision_ref="slack:CEXAMPLE01:9999999999.000001")
     when = datetime(2026, 12, 21, 2, tzinfo=timezone.utc)
+    if continuation:
+        receipt.update(kind=mod.CONTINUATION_PLAN, cells=18, prior_closeout_sha256=mod.CONTINUATION_PRIOR,
+                       not_before_utc="2026-12-22T05:00:00Z", expires_utc="2026-12-22T07:00:00Z",
+                       owner_decision_ref="slack:C0CU7A94VK8:1797912600.000001")
+        when = datetime(2026, 12, 22, 6, tzinfo=timezone.utc)
 
     def assert_invalid(obj, now=None):
         approval.write_text(json.dumps(obj))
         try:
-            mod.approval_record(approval, head, hashes, now or when)
+            mod.approval_record(approval, head, hashes, now or when, continuation=continuation)
         except ValueError:
             return
         raise AssertionError("invalid approval was accepted")
 
     approval.write_text(json.dumps(receipt))
-    assert mod.approval_record(approval, head, hashes, when) == hashlib.sha256(approval.read_bytes()).hexdigest()
+    assert mod.approval_record(approval, head, hashes, when, continuation=continuation) == hashlib.sha256(approval.read_bytes()).hexdigest()
     assert_invalid({**receipt, "candidate": "0" * 40})
     assert_invalid({**receipt, "mode": "RELAY_SYNTHETIC"})
     assert_invalid({**receipt, "paid_fallback": True})
@@ -130,7 +145,21 @@ def approval_tests(common, scratch, head):
     assert_invalid({**receipt, "owner_decision_ref": ""})
     assert_invalid({k: v for k, v in receipt.items() if k != "owner_decision_ref"})
     assert_invalid({**receipt, "endpoint": "https://example.invalid/v1/chat/completions"})
-    assert_invalid(receipt, datetime(2026, 12, 22, tzinfo=timezone.utc))
+    assert_invalid(receipt, datetime(2026, 12, 23, tzinfo=timezone.utc))
+    if continuation:
+        assert_invalid({**receipt, "cells": 24})
+        assert_invalid({**receipt, "kind": mod.PLAN})
+        assert_invalid({**receipt, "prior_closeout_sha256": "0" * 64})
+        assert_invalid({**receipt, "owner_decision_ref": "slack:C0CU7A94VK8:1797912498.450739"})
+        assert_invalid({**receipt, "owner_decision_ref": "slack:C0CU7A94VK8:1797898871.104259"})
+        # An attempt to launch the retired v1 explicitly fails before any claim or credential.
+        old_cmd = [a for a in common if a != "--continuation"]
+        p = subprocess.run([*old_cmd, "--nvidia-live", "--approval", str(approval)],
+                           text=True, capture_output=True, timeout=15)
+        assert p.returncode == 3 and "permanently retired" in p.stderr
+        old_cmd = [*common, "--nvidia-live", "--approval", str(approval)]
+        p = subprocess.run(old_cmd, text=True, capture_output=True, timeout=15)
+        assert p.returncode == 3 and "outside offline qualification" in p.stderr
 
     launcher = ModuleType("qualification_launcher")
     launcher.__file__ = str(HERE / "campaign.py")
@@ -138,7 +167,33 @@ def approval_tests(common, scratch, head):
     fixture_root = scratch / "offline-claim-test-only"
     fixture_root.mkdir(mode=0o700)
     b = {"mode": "LIVE", "candidate": head, "sources": hashes, "approval_sha256": "fixture-1"}
-    launcher.claim(fixture_root, b)
+    prior = launcher.claim(fixture_root, dict(b, planned_cells=24))
+    if continuation:
+        # Use only a synthetic prior closeout in synthetic state. The live
+        # launcher always uses the hardcoded original receipt digest.
+        launcher.relay = mod
+        class TestGrade:
+            unique_object = staticmethod(mod.unique)
+        launcher.grade = TestGrade
+        launcher.save(prior / "closeout.json", {"fixture": "prior-inconclusive"})
+        digest = hashlib.sha256((prior / "closeout.json").read_bytes()).hexdigest()
+        launcher.verify_prior_campaign(fixture_root, digest)
+        try:
+            launcher.verify_prior_campaign(fixture_root, "0" * 64)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("wrong prior receipt accepted")
+        original = {p.name: p.read_bytes() for p in prior.iterdir()}
+        live_continuation = launcher.claim(fixture_root, dict(b, continuation=True, planned_cells=18))
+        assert live_continuation.name == launcher.live_claim_key(True) and live_continuation != prior
+        assert original == {p.name: p.read_bytes() for p in prior.iterdir()}
+        try:
+            launcher.claim(fixture_root, {**b, "continuation": True, "approval_sha256": "fixture-3"})
+        except ValueError as e:
+            assert "already claimed" in str(e)
+        else:
+            raise AssertionError("continuation claim was replayable")
     try:
         launcher.claim(fixture_root, {**b, "candidate": "a" * 40, "approval_sha256": "fixture-2",
                                       "sources": {**hashes, "manifest.json": "b" * 64}})
@@ -152,6 +207,7 @@ def main():
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise SystemExit("qualification parent requires a kernel loopback-only network namespace")
     p = argparse.ArgumentParser()
+    p.add_argument("--continuation", action="store_true")
     p.add_argument("--runtime", required=True)
     p.add_argument("--expected-head", required=True)
     a = p.parse_args()
@@ -160,8 +216,10 @@ def main():
         scratch = Path(tmp).resolve()
         common = [*NETLESS, sys.executable, "-B", str(HERE / "campaign.py"), "--runtime", a.runtime,
                   "--state", str(scratch), "--expected-head", a.expected_head]
-        approval_tests(common, scratch, a.expected_head)
-        result = invoke(common, scratch)
+        if a.continuation:
+            common.append("--continuation")
+        approval_tests(common, scratch, a.expected_head, a.continuation)
+        result = invoke(common, scratch, a.continuation)
     assert not Path(tmp).exists()
     print(json.dumps({"mode": "RELAY_SYNTHETIC", "trials": result, "separate_approval": True,
                       "live_claim_sticky": True, "scratch_removed": True}, indent=2, sort_keys=True))

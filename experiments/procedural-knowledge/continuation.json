@@ -1,0 +1,29 @@
+{
+  "kind": "agent-harness-lab-32-pi-procedural-knowledge-live-v2-six-untouched",
+  "issue": 32,
+  "status": "HOLD_NOT_AUTHORISED",
+  "original_manifest_sha256": "ba70eae13aedfee3fac3cc0f51edd201c4f6b64f1f3c321570f9369e1e17ad18",
+  "original_live_candidate": "2689742b9cafa221845fb1278fd59da932aa3441",
+  "prior_closeout_sha256": "ea229dec6ea6b55356fb1c03d7732d7614ac4451cf803546df2d3dd1dc16d6f1",
+  "excluded_tasks": [
+    "catalog-rollout",
+    "restore-audit"
+  ],
+  "excluded_reason": "Initial inconclusive campaign attempted both tasks; first matched task retained separately and restore-audit incomplete, no replays or pooled scores.",
+  "arm_per_task_order": {
+    "schema-sync": "CAB",
+    "cache-cutover": "ACB",
+    "metrics-release": "CBA",
+    "artifact-window": "BAC",
+    "index-rebuild": "ACB",
+    "dataset-export": "BAC"
+  },
+  "maximum_admitted_requests": 540,
+  "maximum_reserved_output_tokens": 17694720,
+  "reporting": "Analyze six untouched matched cases only. Retain original relative order; residual position imbalance is descriptive. Original pilot separate, no pooled estimates. Endpoint/arms/procedure/fixtures/grader/per-cell circuit breakers inherited unchanged; campaign wall envelopes are reduced. Paired complete and assignment yields; sharp missingness bounds; conditional exact sign test/interval with no population claim; actual tokens, elapsed, observable process and native delivery; no recommendation from mock scores.",
+  "approval": "Only separate owner-authorised exact live candidate after technical and scientific acceptance, dedicated A$0 route; no retries or fallback; original claim retired.",
+  "no_new_cell_after_ms": 13500000,
+  "including_final_cell_backstop_ms": 15300000,
+  "supervisor_backstop_ms": 16800000,
+  "provisional_decision": "All 18 complete/reconciled, no contamination. Native C-B: no lost B successes, at least two C-only wins with verified native body delivery in each, OR identical pass vectors, >=15% fewer total tokens per verified success and <=10% higher active time, and verified native body delivery for every C success. B-A: no lost A successes and >=2 B-only wins. C wins without body delivery only package/assignment signal. No adoption for null/mixed/incomplete or unaccounted outcomes."
+}
