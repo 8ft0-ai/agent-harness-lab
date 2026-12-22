@@ -234,6 +234,11 @@ def verify_stream(raw, key, output_cap):
                     if u.get(detail) is not None and (not isinstance(u[detail], dict)
                             or any(type(x) is not int or not 0 <= x <= 1_000_000 for x in u[detail].values())):
                         reject()
+                prompt_detail = u.get("prompt_tokens_details") or {}
+                cached = prompt_detail.get("cached_tokens", 0)
+                written = prompt_detail.get("cache_write_tokens", 0)
+                if cached > counts[0] or written > counts[0] - cached:
+                    reject()
                 usage = True
         if finished is None or not usage:
             reject()

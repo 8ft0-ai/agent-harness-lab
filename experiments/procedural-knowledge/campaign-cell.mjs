@@ -354,7 +354,12 @@ try {
             u.total_tokens !== u.prompt_tokens + u.completion_tokens ||
             u.completion_tokens > b.per_request_output_tokens ||
             (u.cost !== undefined && u.cost !== 0)) stop("provider_usage");
-        const usage = { input: u.prompt_tokens, output: u.completion_tokens };
+        const cacheRead = u.prompt_tokens_details?.cached_tokens ?? 0;
+        const cacheWrite = u.prompt_tokens_details?.cache_write_tokens ?? 0;
+        if (![cacheRead, cacheWrite].every(integer) || cacheRead > u.prompt_tokens ||
+            cacheWrite > u.prompt_tokens - cacheRead) stop("provider_cache_counts");
+        // Keep the provider's raw prompt and completion totals for reporting.
+        const usage = { input: u.prompt_tokens, output: u.completion_tokens, cacheRead, cacheWrite };
         if (previous.usage) {
           if (!same(previous.usage, usage)) stop("changed_usage");
           return;
@@ -369,24 +374,47 @@ try {
     if (e.type !== "message_end" || e.message?.role !== "assistant") return;
     terminal = e.message;
     if (fatal || limited) return;
-    if (previous?.status === 200 && previous.usage && previous.responseId && !previous.settled &&
-        terminal.provider === "nvidia" && terminal.model === modelId &&
-        terminal.usage?.input === previous.usage.input &&
-        terminal.usage?.output === previous.usage.output &&
-        terminal.usage.totalTokens === previous.usage.input + previous.usage.output &&
-        ["toolUse", "stop", "length"].includes(terminal.stopReason)) {
+    const expected = previous?.usage;
+    const actual = terminal.usage;
+    const knownCount = value => integer(value) ? value : null;
+    const stopEnum = ["toolUse", "stop", "length", "error", "aborted"].includes(terminal.stopReason)
+      ? terminal.stopReason : "other";
+    const diagnostic = {
+      nativeStop: stopEnum,
+      nativeInput: knownCount(actual?.input), nativeOutput: knownCount(actual?.output),
+      nativeCacheRead: knownCount(actual?.cacheRead), nativeCacheWrite: knownCount(actual?.cacheWrite),
+      nativeTotal: knownCount(actual?.totalTokens),
+      providerPrompt: expected?.input ?? null, providerOutput: expected?.output ?? null,
+      providerCacheRead: expected?.cacheRead ?? null, providerCacheWrite: expected?.cacheWrite ?? null,
+    };
+    const mismatch =
+      !previous || previous.status !== 200 || !expected || !previous.responseId || previous.settled
+        ? "settlement_precondition"
+      : terminal.provider !== "nvidia" || terminal.model !== modelId ? "native_identity_parity"
+      : terminal.rawStopReason === "content_filter" ? "native_safety_stop"
+      : !["toolUse", "stop", "length"].includes(stopEnum) ? "native_stop_unexpected"
+      : !actual || ![actual.input, actual.output, actual.cacheRead, actual.cacheWrite,
+                     actual.totalTokens].every(integer) ? "native_usage_shape"
+      : actual.cacheRead !== expected.cacheRead || actual.cacheWrite !== expected.cacheWrite
+        ? "native_cache_parity"
+      : actual.input !== expected.input - expected.cacheRead - expected.cacheWrite ? "native_input_parity"
+      : actual.output !== expected.output ? "native_output_parity"
+      : actual.totalTokens !== expected.input + expected.output ? "native_total_parity"
+      : null;
+    if (!mismatch) {
       previous.settled = true;
       taskRead ||= previous.observed.observedTask;
       skillDelivered ||= previous.observed.observedSkill;
       settled++;
-      write("settled", { request: previous.request, responseId: previous.responseId, stop: terminal.stopReason });
+      write("settled", { request: previous.request, responseId: previous.responseId, stop: terminal.stopReason, diagnostic });
       if (terminal.stopReason === "length") {
         limited = "output_length";
         write("stop", { reason: limited, category: "limit" });
       }
     } else {
-      fatal = previous?.timeout?.aborted ? "request_timeout" : "request_unsettled";
-      write("stop", { reason: fatal, category: "fatal" });
+      fatal = previous?.timeout?.aborted ? "request_timeout"
+        : mismatch === "settlement_precondition" ? "request_unsettled" : mismatch;
+      write("stop", { reason: fatal, category: "fatal", predicate: mismatch, diagnostic });
     }
   });
   timer = setTimeout(() => {
