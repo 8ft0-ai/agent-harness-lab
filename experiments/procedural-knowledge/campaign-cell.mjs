@@ -13,7 +13,11 @@ import {
 
 assert.deepEqual(process.argv.slice(2), ["--offline-cell"]);
 assert.deepEqual(Object.keys(process.env).filter(k => /KEY|TOKEN|SECRET|PROXY/i.test(k)), []);
-const policy = JSON.parse(readFileSync("/input/config.json", "utf8"));
+const rawInput = readFileSync(0);
+assert.ok(rawInput.length <= 256 * 1024);
+const packet = JSON.parse(rawInput);
+assert.deepEqual(Object.keys(packet).sort(), ["config", "prompt", "skill", "task"]);
+const policy = packet.config;
 const { arm, index, fault, breaker: b } = policy;
 assert.ok(["A", "B", "C"].includes(arm));
 assert.ok(["none", "quota", "timeout", "usage", "identity", "route", "cap", "length", "outer_hold", "redirect", "truncated", "charge", "reflect_raw", "reflect_escaped", "reflect_split"].includes(fault));
@@ -29,12 +33,17 @@ const physicalCap = fault === "cap" ? 1 : b.per_session_requests;
 const modelId = "nvidia/nemotron-3.5-lightning-30b-a3b", key = "synthetic-only";
 const sha = s => createHash("sha256").update(s).digest("hex");
 const integer = n => Number.isSafeInteger(n) && n >= 0;
-const task = readFileSync("/input/task.json", "utf8");
+const task = packet.task;
+assert.equal(typeof task, "string");
 assert.equal(sha(task), policy.task_sha256);
-const userPrompt = readFileSync("/input/cell/prompt.txt", "utf8");
+const userPrompt = packet.prompt;
+assert.equal(typeof userPrompt, "string");
 assert.equal(sha(userPrompt), policy.prompt_sha256);
-const skill = arm === "C" ? readFileSync("/input/cell/SKILL.md", "utf8") : null;
-if (skill !== null) assert.equal(sha(skill), policy.skill_sha256);
+const skill = packet.skill;
+if (arm === "C") {
+  assert.equal(typeof skill, "string");
+  assert.equal(sha(skill), policy.skill_sha256);
+} else assert.equal(skill, null);
 const start = performance.now();
 const deadline = start + b.per_session_timeout_ms;
 const aborter = new AbortController();

@@ -10,7 +10,6 @@ import subprocess
 from collections import defaultdict
 from contextlib import nullcontext
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import monotonic
 from types import ModuleType
 
@@ -214,23 +213,23 @@ def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout, 
         if fault == "timeout":
             relay_policy["per_request_timeout_ms"] = 1200
         parent_relay = relay.Relay(cell, host_cell, relay_policy, relay_key, factory=factory)
-    with TemporaryDirectory(prefix="cell-input-", dir=run) as staging, parent_relay as transport:
-        staged = Path(staging)
-        (staged / "task.json").write_bytes(task_bytes)
+    with parent_relay as transport:
         prompt = (HERE / "prompt.txt").read_bytes()
         skill = (HERE / "SKILL.md").read_bytes()
         first, _, body = skill.split(b"---\n", 2)
         if first or not body:
             raise ValueError("unexpected skill format")
         rendered = prompt + b"\n" + body if arm == "B" else prompt
-        (staged / "prompt.txt").write_bytes(rendered)
-        if arm == "C":
-            (staged / "SKILL.md").write_bytes(skill)
-        (staged / "config.json").write_bytes(canonical({
-            "arm": arm, "index": idx, "task": task["id"], "fault": fault, "relay": transport is not None,
-            "breaker": policy, "task_sha256": digest(task_bytes),
-            "prompt_sha256": digest(rendered), "skill_sha256": digest(skill) if arm == "C" else None,
-        }))
+        packet = canonical({
+            "config": {"arm": arm, "index": idx, "task": task["id"], "fault": fault,
+                       "relay": transport is not None, "breaker": policy,
+                       "task_sha256": digest(task_bytes), "prompt_sha256": digest(rendered),
+                       "skill_sha256": digest(skill) if arm == "C" else None},
+            "task": task_bytes.decode(), "prompt": rendered.decode(),
+            "skill": skill.decode() if arm == "C" else None,
+        })
+        if len(packet) > 256 * 1024:
+            raise ValueError("sandbox input packet exceeds its public-fixture bound")
         cmd = [
             "bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
             "--setenv", "HOME", "/tmp/home", "--setenv", "XDG_CONFIG_HOME", "/tmp/home/.config",
@@ -241,16 +240,13 @@ def execute_cell(run, idx, task, arm, fault, rt, node, manifest, outer_timeout, 
             "--tmpfs", "/tmp", "--dir", "/tmp/home",
             "--ro-bind", str(rt / "node_modules"), "/probe/node_modules",
             "--ro-bind", str(HERE / "campaign-cell.mjs"), "/probe/campaign-cell.mjs",
-            "--ro-bind", str(staged), "/input/cell",
-            "--symlink", "cell/config.json", "/input/config.json",
-            "--symlink", "cell/task.json", "/input/task.json",
             "--bind", str(cell), "/evidence",
             *(["--ro-bind", str(transport.socket_path.parent), "/relay"] if transport else []),
             "--chdir", "/tmp", "/node", "/probe/campaign-cell.mjs", "--offline-cell",
         ]
         process_fault = None
         try:
-            proc = subprocess.run(cmd, capture_output=True, timeout=outer_timeout, check=True)
+            proc = subprocess.run(cmd, input=packet, capture_output=True, timeout=outer_timeout, check=True)
             result = json.loads(proc.stdout, object_pairs_hook=grade.unique_object)
         except subprocess.TimeoutExpired:
             process_fault, result = "supervisor_timeout", {}
