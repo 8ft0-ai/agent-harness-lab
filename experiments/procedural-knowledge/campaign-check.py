@@ -149,9 +149,21 @@ def qualify_outer_watchdog(runtime, head, scratch):
     assert (held.parents[1] / "binding.json").exists()
     assert not (held.parents[1] / "closeout.json").exists()
     assert len(witnessed) >= 4, "outer runner, worker and sandbox descendants required"
-    for pid, start_time in witnessed.items():
-        current = proc_identity(pid)
-        assert current is None or current[0] == "Z" or current[1] != start_time, f"process still active: {pid}"
+    # The watchdog has returned, but nested namespace teardown can be
+    # scheduled just after it. Require all witnessed processes to be gone (or
+    # dead/reaping) within a further tightly bounded observation window.
+    reaping_deadline = monotonic() + 2
+    while True:
+        active = []
+        for pid, start_time in witnessed.items():
+            current = proc_identity(pid)
+            if current is not None and current[0] != "Z" and current[1] == start_time:
+                active.append(pid)
+        if not active or monotonic() >= reaping_deadline:
+            break
+        sleep(0.05)
+    assert not active, f"watchdog descendants still active after bounded cleanup: {active}"
+    assert not list(held.parents[1].glob("cell-input-*")), "interrupted input staging survived"
 
 
 def qualify_hidden_edit(runtime, head, scratch):
