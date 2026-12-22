@@ -1,0 +1,63 @@
+{
+  "status": "PASS",
+  "native": "Pi 1.8.0",
+  "node": "v24.24.0",
+  "bodySha256": "71c1d14dcd6b884e471295dc0a25111d5f962cd88dcde08f2d46dc9226626f65",
+  "results": [
+    {
+      "arm": "A",
+      "scenario": "normal",
+      "discovered": false,
+      "loadCalls": 0,
+      "delivered": false,
+      "inputCalls": 1,
+      "denied": 0,
+      "requests": 2,
+      "settled": 2
+    },
+    {
+      "arm": "B",
+      "scenario": "normal",
+      "discovered": false,
+      "loadCalls": 0,
+      "delivered": false,
+      "inputCalls": 1,
+      "denied": 0,
+      "requests": 2,
+      "settled": 2
+    },
+    {
+      "arm": "C",
+      "scenario": "normal",
+      "discovered": true,
+      "loadCalls": 0,
+      "delivered": false,
+      "inputCalls": 1,
+      "denied": 0,
+      "requests": 2,
+      "settled": 2
+    },
+    {
+      "arm": "C",
+      "scenario": "read",
+      "discovered": true,
+      "loadCalls": 1,
+      "delivered": true,
+      "inputCalls": 1,
+      "denied": 0,
+      "requests": 3,
+      "settled": 3
+    },
+    {
+      "arm": "A",
+      "scenario": "denied",
+      "discovered": false,
+      "loadCalls": 0,
+      "delivered": false,
+      "inputCalls": 0,
+      "denied": 1,
+      "requests": 1,
+      "settled": 1
+    }
+  ]
+}

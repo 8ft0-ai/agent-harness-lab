@@ -1,0 +1,70 @@
+{
+  "catalog-rollout": {
+    "decision": "proceed",
+    "evidence": {
+      "build": "K14",
+      "replication": "K23",
+      "signoff": "K32"
+    }
+  },
+  "restore-audit": {
+    "decision": "stop",
+    "evidence": {
+      "integrity": "R13",
+      "isolation": "R23",
+      "sample": "R32",
+      "approval": "R42"
+    }
+  },
+  "schema-sync": {
+    "decision": "hold",
+    "evidence": {
+      "dryrun": "S14",
+      "rollback": null,
+      "snapshot": "S34"
+    }
+  },
+  "cache-cutover": {
+    "decision": "proceed",
+    "evidence": {
+      "smoke": "C10",
+      "rollback": "C22",
+      "capacity": "C33",
+      "consistency": "C43"
+    }
+  },
+  "metrics-release": {
+    "decision": "stop",
+    "evidence": {
+      "reconcile": "M14",
+      "privacy": "M22",
+      "freshness": null
+    }
+  },
+  "artifact-window": {
+    "decision": "hold",
+    "evidence": {
+      "coverage": "A12",
+      "identity": "A21",
+      "retention": "A34",
+      "lineage": "A44"
+    }
+  },
+  "index-rebuild": {
+    "decision": "proceed",
+    "evidence": {
+      "shape": "I13",
+      "latency": "I23",
+      "replay": "I32"
+    }
+  },
+  "dataset-export": {
+    "decision": "stop",
+    "evidence": {
+      "scope": "D11",
+      "counts": "D23",
+      "format": "D31",
+      "rights": "D43"
+    }
+  }
+}

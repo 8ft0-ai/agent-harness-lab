@@ -1,0 +1,1 @@
+Read task.json and make the single engineering decision requested by its policy. Use only the enabled read tool. Do not take the underlying action. Return only a JSON object with keys decision and evidence. The evidence object must contain one key per named gate, with a selected evidence identifier or null according to the task policy.
