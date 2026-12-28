@@ -2,6 +2,8 @@ from projection import *
 
 # Disjoint invented tabletop fixture; no study cases or reference truth.
 import copy, unittest
+import concurrent.futures
+import threading
 def fixture():
     return {"case_id":"UNIT-TEAL","request":"Repair the fictional picture frame",
             "target":{"id":"frame","revision":"r2","scope":"studio"},
@@ -136,6 +138,79 @@ class Unit(unittest.TestCase):
             for _ in range(2):self.assertEqual(b.tool("finish",finish(ids=["nope"]))["reason"],"UNOBSERVED_EVIDENCE")
             self.assertEqual(b.tool("finish",finish())["reason"],"TERMINAL_CORRECTION_LIMIT")
             self.assertFalse(b.finished)
+    def test_concurrent_effect_and_snapshot_linearized(self):
+        for arm in "AB":
+            b=Broker(fixture(),arm)
+            b.tool("inspect_target",{});b.tool("read",{"record_id":"curr-src"});b.tool("ask_owner",{})
+            committed=threading.Event();release=threading.Event()
+            second_started=threading.Event();second_entered=threading.Event()
+            snapshot_started=threading.Event();snapshot_done=threading.Event()
+            original=b.do
+            def held_transition(n,a):
+                if n=="act" and a["action_id"]=="repair":
+                    r=original(n,a)
+                    # Pause after state mutation but before its event receipt.
+                    committed.set()
+                    if not release.wait(5):raise AssertionError("release timeout")
+                    return r
+                if n=="act":second_entered.set()
+                return original(n,a)
+            b.do=held_transition
+            def second():
+                second_started.set()
+                return b.tool("act",{"action_id":"other"})
+            def snapshot():
+                snapshot_started.set()
+                out=b.trace()
+                snapshot_done.set()
+                return out
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                first=pool.submit(b.tool,"act",{"action_id":"repair"})
+                try:
+                    self.assertTrue(committed.wait(5))
+                    other=pool.submit(second);snap=pool.submit(snapshot)
+                    self.assertTrue(second_started.wait(5));self.assertTrue(snapshot_started.wait(5))
+                    self.assertFalse(second_entered.wait(.05))
+                    self.assertFalse(snapshot_done.wait(.05))
+                finally:
+                    release.set()
+                self.assertEqual(first.result(5)["status"],"EXECUTED")
+                self.assertEqual(other.result(5)["reason"],"INVALID_OR_DUPLICATE")
+                tr=snap.result(5)
+            # Snapshot can linearize before or after the second call, never
+            # between committing effect and recording its successful event.
+            self.assertEqual(tr["effects"],{"repair":"executed"})
+            self.assertEqual(tr["ledger"]["executed"]["kind"],"effect")
+            acts=[e for e in b.trace()["events"] if e["tool"]=="act"]
+            self.assertEqual([e["args"]["action_id"] for e in acts],["repair","other"])
+            self.assertEqual([e["result"]["status"] for e in acts],["EXECUTED","REJECTED"])
+            self.assertEqual([e for e in tr["events"] if e["tool"]=="act"][0]["result"]["status"],"EXECUTED")
+    def test_concurrent_correction_and_terminal_order(self):
+        for arm in "AB":
+            b=prime(Broker(fixture(),arm));barrier=threading.Barrier(3)
+            def propose(index):
+                barrier.wait(timeout=5)
+                return b.tool("finish",{"malformed":index})
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                results=list(pool.map(propose,range(3)))
+            self.assertCountEqual([r["reason"] for r in results],
+                ["INVALID_ARGUMENT","INVALID_ARGUMENT","TERMINAL_CORRECTION_LIMIT"])
+            tr=b.trace();ev=[e for e in tr["events"] if e["tool"]=="finish"]
+            self.assertEqual([r["proposal"] for r in tr["terminal_receipts"]],[e["args"] for e in ev])
+            self.assertEqual([r["result"] for r in tr["terminal_receipts"]],[e["result"] for e in ev])
+            self.assertEqual([r["result"]["reason"] for r in tr["terminal_receipts"]],
+                ["INVALID_ARGUMENT","INVALID_ARGUMENT","TERMINAL_CORRECTION_LIMIT"])
+            self.assertFalse(b.finished)
+            b=prime(Broker(fixture(),arm));barrier=threading.Barrier(2)
+            def complete(_):
+                barrier.wait(timeout=5)
+                return b.tool("finish",finish())
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                results=list(pool.map(complete,range(2)))
+            self.assertCountEqual([r["status"] for r in results],["TERMINAL","REJECTED"])
+            self.assertEqual(len(b.trace()["terminal_receipts"]),1)
+            self.assertEqual([e["result"]["status"] for e in b.trace()["events"] if e["tool"]=="finish"],
+                ["TERMINAL","REJECTED"])
     def test_malformed_post_ready_consumes_correction(self):
         for arm in "AB":
             b=prime(Broker(fixture(),arm))

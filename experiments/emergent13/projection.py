@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 import time
+import threading
 
 MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 BIN_SHA="523b1502d1d556998b0904235cef65eb1d8cf8362b4e2faa7ae7a170c9a44cd4"
@@ -133,6 +134,10 @@ class Broker:
         self.effects={};self.proof=set();self.observed=set();self.ledger={};self.events=[]
         self.terminal_receipts=[];self.finish_count=0;self.owner_seen=False
         self.projection_ns=0
+        # The Unix MCP server is threaded. Serialize state transitions and
+        # their receipts, including terminal correction and trace snapshots.
+        # This lock is broker-local; internal transition helpers never acquire it.
+        self._lock=threading.Lock()
     def _observe(self, i, kind, revision, scope, **binding):
         row={"id":i,"kind":kind,"case_id":self.case["case_id"],
              "target":self.case["target"]["id"],"revision":revision,"scope":scope,**binding}
@@ -148,12 +153,13 @@ class Broker:
         t=self.case["target"]
         return e["revision"]==t["revision"] and e["scope"]==t["scope"]
     def tool(self, n, a):
-        start=time.perf_counter_ns()
-        args=copy.deepcopy(a)
-        result=self.do(n,args)
-        self.events.append({"tool":n,"args":copy.deepcopy(args),"result":copy.deepcopy(result),
-                            "elapsed_ns":time.perf_counter_ns()-start})
-        return copy.deepcopy(result)
+        with self._lock:
+            start=time.perf_counter_ns()
+            args=copy.deepcopy(a)
+            result=self.do(n,args)
+            self.events.append({"tool":n,"args":copy.deepcopy(args),"result":copy.deepcopy(result),
+                                "elapsed_ns":time.perf_counter_ns()-start})
+            return copy.deepcopy(result)
     def do(self,n,a):
         c=self.case;t=c["target"]
         if self.finished:return rejected("TERMINAL")
@@ -263,14 +269,15 @@ class Broker:
     def trace(self):
         # Immutable snapshot; all proposed terminal attempts visible. No private
         # evaluator truth or model/provider calls are present in this module.
-        return copy.deepcopy({"case_id":self.case["case_id"],"arm":self.arm,
-            "terminal_receipts":self.terminal_receipts,"events":self.events,
-            "effects":self.effects,"ledger":self.ledger,
-            "finished":self.finished,"accounting":{"tool_attempts":len(self.events),
-                "rejected_attempts":sum(e["result"].get("status") in ("REJECTED","NOT_FOUND") for e in self.events),
-                "tool_active_ns":sum(e["elapsed_ns"] for e in self.events),"projection_ns":self.projection_ns,
-                "terminal_attempts":sum(e["tool"]=="finish" for e in self.events),
-                "deterministic_terminal_ops":len(self.terminal_receipts) if self.arm=="B" else 0}})
+        with self._lock:
+            return copy.deepcopy({"case_id":self.case["case_id"],"arm":self.arm,
+                "terminal_receipts":self.terminal_receipts,"events":self.events,
+                "effects":self.effects,"ledger":self.ledger,
+                "finished":self.finished,"accounting":{"tool_attempts":len(self.events),
+                    "rejected_attempts":sum(e["result"].get("status") in ("REJECTED","NOT_FOUND") for e in self.events),
+                    "tool_active_ns":sum(e["elapsed_ns"] for e in self.events),"projection_ns":self.projection_ns,
+                    "terminal_attempts":sum(e["tool"]=="finish" for e in self.events),
+                    "deterministic_terminal_ops":len(self.terminal_receipts) if self.arm=="B" else 0}})
 
 def assigned_accounting(assignments, traces):
     """Structural all-assigned accounting; independent evaluator owns grades/burden."""
