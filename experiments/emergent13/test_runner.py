@@ -1,6 +1,9 @@
 """Disjoint structural transport tests, no provider calls/workload/scorer."""
 import argparse
 import copy
+import datetime as dt
+import subprocess
+import sys
 import hashlib
 import json
 import pathlib
@@ -18,6 +21,14 @@ def order():
     return [f"UNITBIND{i}-{a}" for i in range(8) for a in ("AB" if i%2==0 else "BA")]
 def usage(_):
     return {"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}
+BEFORE="2026-12-28T23:00:00Z"
+LATEST="2026-12-29T03:00:00Z"
+ROLLOVER=dt.datetime(2026,12,29,0,0,tzinfo=dt.timezone.utc)
+def activation():
+    return r.window("a"*32,BEFORE,LATEST)
+def system_for_date(base,day):
+    start=r.SYSTEM_DATE_OFFSET;end=start+len(r.SYSTEM_BASE_DATE)
+    return base[:start]+day.strftime("%a %b %d %Y").encode()+base[end:]
 class Unit(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.parent=pathlib.Path(self.tmp.name)/"one"
@@ -70,17 +81,16 @@ class Unit(unittest.TestCase):
         self.assertEqual(c.status()[1]["status"],"not_started")
     def test_campaign_continues_measured_rejection(self):
         import types
-        m={"binding":{"order":order()},"native_system_date":"Mon Dec 28 2026",
-           "native_system_sha256":"a"*64}
+        m={"binding":{"order":order()},"activation":activation()}
         seen=[]
-        def complete_case(runtime,parts,case,arm,claim,key,system_sha):
+        def complete_case(runtime,parts,case,arm,claim,key):
             seen.append(claim.current)
             q={"model":p.MODEL,"stream":True,"max_completion_tokens":p.MAX_COMPLETION,"tools":[]}
             claim.admit(q);claim.settle(b"")
             claim.write(claim.current+".execution.json",{"active_seconds":0.25,"measurement_complete":True})
             claim.end(accepted_terminal=len(seen)>1)
         cases={i.rsplit("-",1)[0]:{} for i in order()}
-        with patch.object(r,"utc_date",return_value=m["native_system_date"]),patch.object(r,"run_case",side_effect=complete_case),patch.object(pf,"WIRE_SHA",p.digest([])):
+        with patch.object(r,"utc_now",return_value=ROLLOVER),patch.object(r,"run_case",side_effect=complete_case),patch.object(pf,"WIRE_SHA",p.digest([])):
             r.campaign(m,cases,(None,types.SimpleNamespace(validate_sse=usage),None,None,None),
                 self.parent.parent,self.parent,"OFFLINE-MOCK-NOT-A-CREDENTIAL","synthetic")
         status=json.loads((self.parent/"campaign-status.json").read_bytes())
@@ -93,15 +103,14 @@ class Unit(unittest.TestCase):
     def test_campaign_failure_retains_all_assignments(self):
         # Stub the native operation only; verify the real orchestration finally.
         import types
-        m={"binding":{"order":order()},"native_system_date":"Mon Dec 28 2026",
-           "native_system_sha256":"a"*64}
+        m={"binding":{"order":order()},"activation":activation()}
         seen=[]
-        def fail_case(runtime,parts,case,arm,claim,key,system_sha):
+        def fail_case(runtime,parts,case,arm,claim,key):
             seen.append(claim.current)
             claim.write(claim.current+".execution.json",{"active_seconds":0.25})
             raise r.Hold("disjoint mock stop")
         cases={i.rsplit("-",1)[0]:{} for i in order()}
-        with patch.object(r,"utc_date",return_value=m["native_system_date"]),patch.object(r,"run_case",side_effect=fail_case):
+        with patch.object(r,"utc_now",return_value=ROLLOVER),patch.object(r,"run_case",side_effect=fail_case):
             with self.assertRaises(r.Hold):
                 r.campaign(m,cases,(None,types.SimpleNamespace(validate_sse=usage),None,None,None),
                     self.parent.parent,self.parent,"OFFLINE-MOCK-NOT-A-CREDENTIAL","synthetic")
@@ -122,12 +131,14 @@ class Unit(unittest.TestCase):
         with patch.object(pf,"WIRE_SHA",p.digest([])):
             with self.assertRaises(r.Hold):c.admit(q)
     def test_guard_exact_schema_first_packet_and_system(self):
-        system="disjoint-system";packet="disjoint-packet"
+        base=b"disjoint\nToday's date: "+r.SYSTEM_BASE_DATE+b"\nrest"
+        offset=base.index(r.SYSTEM_BASE_DATE);packet="disjoint-packet"
         q={"model":p.MODEL,"stream":True,"max_completion_tokens":p.MAX_COMPLETION,"stream_options":{"include_usage":True},
-           "tools":[],"messages":[{"role":"system","content":system},{"role":"user","content":packet}]}
-        with patch.object(pf,"WIRE_SHA",p.digest([])):
-            r.guard_request(None,q,r.sha(system.encode()),packet,True)
-            for mutation in ("wrong_system","wrong_packet","wrong_schema","extra_message","extra_field","cap"):
+           "tools":[],"messages":[{"role":"system","content":base.decode()},{"role":"user","content":packet}]}
+        with patch.object(pf,"WIRE_SHA",p.digest([])),patch.object(r,"SYSTEM_BASE_SHA",r.sha(base)),patch.object(r,"SYSTEM_DATE_OFFSET",offset),patch.object(r,"SYSTEM_LENGTH",len(base)),patch.object(r,"utc_now",return_value=ROLLOVER-dt.timedelta(seconds=1)):
+            def pin():return r.SessionPin(dt.date(2026,12,28),time.monotonic()+100)
+            r.guard_request(None,q,pin(),packet,True)
+            for mutation in ("wrong_system","wrong_packet","wrong_schema","extra_message","extra_field","cap","wrong_date","wrong_static"):
                 bad=copy.deepcopy(q)
                 if mutation=="wrong_system":bad["messages"][0]["content"]="wrong"
                 if mutation=="wrong_packet":bad["messages"][1]["content"]="wrong"
@@ -135,20 +146,66 @@ class Unit(unittest.TestCase):
                 if mutation=="extra_message":bad["messages"].append({"role":"assistant","content":"x"})
                 if mutation=="extra_field":bad["fallback"]=True
                 if mutation=="cap":bad["max_completion_tokens"]=999999
-                with self.assertRaises(r.Hold):r.guard_request(None,bad,r.sha(system.encode()),packet,True)
-    def test_future_approval_date_and_parent_gate(self):
-        m={"native_system_date":"Mon Dec 28 2026"}
+                if mutation=="wrong_date":bad["messages"][0]["content"]=base.replace(r.SYSTEM_BASE_DATE,b"Tue Dec 29 2026").decode()
+                if mutation=="wrong_static":bad["messages"][0]["content"]=base.replace(b"rest",b"test").decode()
+                with self.assertRaises(r.Hold):r.guard_request(None,bad,pin(),packet,True)
+    def test_rolling_activation_window_and_parent_gate(self):
+        m={"activation":activation()}
         args=argparse.Namespace(manifest_sha256=p.digest(m),dedicated_free_confirmed=True,
           approval_ref="https://github.com/8ft0-ai/emergent/issues/13#issuecomment-0000000000",fresh_parent=self.parent)
-        with patch.object(r,"utc_date",return_value=m["native_system_date"]),patch.object(r,"utc_seconds_left",return_value=r.MIN_UTC_SECONDS):
-            r.activation_guard(args,m)
-            for k,bad in (("manifest_sha256","x"),("dedicated_free_confirmed",False),("approval_ref","https://github.com/8ft0-ai/agent-harness-lab/issues/42#issuecomment-1")):
-                a=copy.copy(args);setattr(a,k,bad)
-                with self.assertRaises(r.Hold):r.activation_guard(a,m)
-            self.parent.mkdir()
+        for now in (ROLLOVER-dt.timedelta(seconds=1),ROLLOVER,ROLLOVER+dt.timedelta(seconds=1)):
+            with patch.object(r,"utc_now",return_value=now):
+                r.activation_guard(args,m)
+                for k,bad in (("manifest_sha256","x"),("dedicated_free_confirmed",False),("approval_ref","https://github.com/8ft0-ai/agent-harness-lab/issues/42#issuecomment-1")):
+                    copyargs=copy.copy(args);setattr(copyargs,k,bad)
+                    with self.assertRaises(r.Hold):r.activation_guard(copyargs,m)
+        for now in (r.parse_utc(BEFORE)-dt.timedelta(seconds=1),r.parse_utc(LATEST),r.parse_utc(LATEST)+dt.timedelta(seconds=1)):
+            with patch.object(r,"utc_now",return_value=now):
+                with self.assertRaises(r.Hold):r.activation_guard(args,m)
+        self.parent.mkdir()
+        with patch.object(r,"utc_now",return_value=ROLLOVER):
             with self.assertRaises(r.Hold):r.activation_guard(args,m)
-        with patch.object(r,"utc_date",return_value="Tue Dec 29 2026"),patch.object(r,"utc_seconds_left",return_value=r.MIN_UTC_SECONDS):
-            with self.assertRaises(r.Hold):r.activation_guard(args,m)
+            # Even a new nonce & valid digest cannot release the fixed parent.
+            second={"activation":r.window("b"*32,BEFORE,LATEST)}
+            args.manifest_sha256=p.digest(second)
+            with self.assertRaises(r.Hold):r.activation_guard(args,second)
+    def test_invalid_windows(self):
+        for nonce,a,b in (("not-unique",BEFORE,LATEST),("a"*32,LATEST,BEFORE),("a"*32,BEFORE,"2026-12-29T03:00:01Z"),("a"*32,BEFORE,"2026-12-29T03:00:00+00:00"),("a"*32,"2026-02-30T23:00:00Z",LATEST)):
+            with self.assertRaises(r.Hold):r.window(nonce,a,b)
+    def test_native_system_date_rollover(self):
+        base=b"disjoint\nToday's date: "+r.SYSTEM_BASE_DATE+b"\nrest"
+        offset=base.index(r.SYSTEM_BASE_DATE)
+        with patch.object(r,"SYSTEM_BASE_SHA",r.sha(base)),patch.object(r,"SYSTEM_DATE_OFFSET",offset),patch.object(r,"SYSTEM_LENGTH",len(base)):
+            check_observed_rollover(base)
+    def test_budget_deadline_admission_and_hard_watchdog(self):
+        c=r.Claims(self.parent,order(),usage,deadline=time.monotonic()+10)
+        c.begin(order()[0]);c.deadline=time.monotonic()-1
+        q={"model":p.MODEL,"stream":True,"max_completion_tokens":p.MAX_COMPLETION,"tools":[]}
+        with patch.object(pf,"WIRE_SHA",p.digest([])):
+            with self.assertRaises(r.Hold):c.admit(q)
+        self.assertEqual(c.status()[0]["admitted"],0)
+        test=subprocess.run([sys.executable,"-B","-c","import time,campaign_runner as r; r.hard_timer(time.monotonic()+0.1); time.sleep(5)"],timeout=2)
+        self.assertEqual(test.returncode,124)
+
+def check_observed_rollover(base):
+    """Apply the exact production guard; only date bytes are altered in vitro."""
+    launch=dt.date(2026,12,28);next_day=launch+dt.timedelta(days=1)
+    before=ROLLOVER-dt.timedelta(seconds=1);deadline=time.monotonic()+100
+    base=system_for_date(base,launch)
+    next_raw=system_for_date(base,next_day)
+    first=r.SessionPin(launch,deadline)
+    with patch.object(r,"utc_now",return_value=before):first.check(base.decode(),True)
+    with patch.object(r,"utc_now",return_value=ROLLOVER):
+        first.check(base.decode(),False)
+        # Within an established native session a changing date is a drift.
+        with unittest.TestCase().assertRaises(r.Hold):first.check(next_raw.decode(),False)
+        r.SessionPin(next_day,deadline).check(next_raw.decode(),True)
+        # Native startup itself could straddle midnight.
+        r.SessionPin(launch,deadline).check(next_raw.decode(),True)
+        for bad in (system_for_date(base,launch-dt.timedelta(days=1)),next_raw[:-1]+b"x",next_raw[:r.SYSTEM_DATE_OFFSET]+b"Wed Dec 30 2026"+next_raw[r.SYSTEM_DATE_OFFSET+15:]):
+            with unittest.TestCase().assertRaises(r.Hold):r.SessionPin(next_day,deadline).check(bad.decode(),True)
+    expired=r.SessionPin(launch,time.monotonic()-1)
+    with unittest.TestCase().assertRaises(r.Hold):expired.check(base.decode(),True)
 
 def mock_transport(sequence):
     """Pinned relay Handler calls this instead of HTTPS. Scripted unit fixture only."""
@@ -180,6 +237,13 @@ def native_check(runtime):
     # Any accidental live route is a hard test failure.
     def forbidden(*args,**kwargs):raise AssertionError("provider calls forbidden in mock")
     relay.fixed_https=forbidden
+    # Inspect only disjoint mock native system bytes, in memory, and prove
+    # exact full hash reconstruction plus midnight/no-date-drift behavior.
+    original_guard=relay.guard_request;observed_system=[]
+    def observe(b,q,session,packet,first):
+        original_guard(b,q,session,packet,first)
+        if first:observed_system.append(q["messages"][0]["content"].encode())
+    relay.guard_request=observe
     with tempfile.TemporaryDirectory(prefix="em13-transport-disjoint-") as td:
         parent=pathlib.Path(td)/"mock-one"
         ids=["UNIT-TEAL-A","UNIT-TEAL-B"]+order()[2:]
@@ -195,7 +259,7 @@ def native_check(runtime):
             else:
                 sequence=SEQ
             trans,seen=mock_transport(sequence)
-            r.run_case(runtime,parts,fixture(),a,claim,"OFFLINE-MOCK-NOT-A-CREDENTIAL",r.UTC_SYSTEM_PINS["Mon Dec 28 2026"],transport=trans)
+            r.run_case(runtime,parts,fixture(),a,claim,"OFFLINE-MOCK-NOT-A-CREDENTIAL",transport=trans)
             expected=len(sequence)+1
             assert len(seen)==expected
             trace=json.loads((parent/(k+".trace")).read_bytes())
@@ -216,6 +280,8 @@ def native_check(runtime):
                 raw=pathlib.Path(str(prefix)+".response").read_bytes()
                 assert raw.startswith(b": unit comment\r\n")
                 assert pathlib.Path(str(prefix)+".response-sha256").read_text()!=pathlib.Path(str(prefix)+".delivery-sha256").read_text()
+        assert len(observed_system)==2
+        for raw in observed_system:check_observed_rollover(raw)
         status=claim.status()
         assert [row["status"] for row in status]==["measured_no_terminal","terminal"]+["not_started"]*14
         assert sum(row["admitted"] for row in status)==sum(row["settled"] for row in status)==17
@@ -225,7 +291,7 @@ def native_check(runtime):
         print(json.dumps({"result":"PASS","synthetic_mock_only":True,"provider_calls":0,"mock_native_sessions":2,
             "admitted":17,"settled":17,"terminal":1,"measured_no_terminal":1,"unstarted":14,
             "raw_canonical_different":17,"receipt_usage":sum(row["reported_usage_known"]["total_tokens"] for row in status),
-            "all_assigned":16},sort_keys=True))
+            "all_assigned":16,"exact_native_rollover_guard":"PASS"},sort_keys=True))
 
 if __name__=="__main__":
     ap=argparse.ArgumentParser();ap.add_argument("--runtime",type=pathlib.Path)
