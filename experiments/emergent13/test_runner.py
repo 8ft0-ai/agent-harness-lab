@@ -46,6 +46,18 @@ class Unit(unittest.TestCase):
         c.end()
         self.assertEqual(c.status()[0]["reported_usage_known"]["total_tokens"],32*11)
         self.assertEqual(c.status()[0]["settled"],32)
+    def test_complete_measurement_without_accepted_terminal(self):
+        c=r.Claims(self.parent,order(),usage);c.begin(order()[0])
+        q={"model":p.MODEL,"stream":True,"max_completion_tokens":p.MAX_COMPLETION,"tools":[]}
+        with patch.object(pf,"WIRE_SHA",p.digest([])):
+            c.admit(q);c.settle(b"")
+        c.end(accepted_terminal=False)
+        row=c.status()[0]
+        self.assertEqual(row["status"],"measured_no_terminal")
+        self.assertTrue(row["usage_complete"])
+        self.assertEqual(row["reported_usage_known"]["total_tokens"],11)
+        c.begin(order()[1])
+        self.assertEqual(c.status()[1]["status"],"started_not_terminal")
     def test_unsettled_unknown_and_unstarted(self):
         c=r.Claims(self.parent,order(),usage);c.begin(order()[0])
         q={"model":p.MODEL,"stream":True,"max_completion_tokens":p.MAX_COMPLETION,"tools":[]}
@@ -56,6 +68,28 @@ class Unit(unittest.TestCase):
         self.assertFalse(row["usage_complete"]);self.assertEqual(row["settled"],0)
         self.assertIsNone(row["active_seconds"])
         self.assertEqual(c.status()[1]["status"],"not_started")
+    def test_campaign_continues_measured_rejection(self):
+        import types
+        m={"binding":{"order":order()},"native_system_date":"Mon Dec 28 2026",
+           "native_system_sha256":"a"*64}
+        seen=[]
+        def complete_case(runtime,parts,case,arm,claim,key,system_sha):
+            seen.append(claim.current)
+            q={"model":p.MODEL,"stream":True,"max_completion_tokens":p.MAX_COMPLETION,"tools":[]}
+            claim.admit(q);claim.settle(b"")
+            claim.write(claim.current+".execution.json",{"active_seconds":0.25,"measurement_complete":True})
+            claim.end(accepted_terminal=len(seen)>1)
+        cases={i.rsplit("-",1)[0]:{} for i in order()}
+        with patch.object(r,"utc_date",return_value=m["native_system_date"]),patch.object(r,"run_case",side_effect=complete_case),patch.object(pf,"WIRE_SHA",p.digest([])):
+            r.campaign(m,cases,(None,types.SimpleNamespace(validate_sse=usage),None,None,None),
+                self.parent.parent,self.parent,"OFFLINE-MOCK-NOT-A-CREDENTIAL","synthetic")
+        status=json.loads((self.parent/"campaign-status.json").read_bytes())
+        self.assertEqual(seen,order())
+        self.assertEqual(status["disposition"],"completed")
+        self.assertEqual([row["status"] for row in status["rows"]],["measured_no_terminal"]+["terminal"]*15)
+        self.assertEqual(status["admitted"],16);self.assertEqual(status["settled"],16)
+        self.assertEqual(sum(row["reported_usage_known"]["total_tokens"] for row in status["rows"]),176)
+        self.assertEqual(sum(row["active_seconds"] for row in status["rows"]),4)
     def test_campaign_failure_retains_all_assignments(self):
         # Stub the native operation only; verify the real orchestration finally.
         import types
@@ -116,21 +150,21 @@ class Unit(unittest.TestCase):
         with patch.object(r,"utc_date",return_value="Tue Dec 29 2026"),patch.object(r,"utc_seconds_left",return_value=r.MIN_UTC_SECONDS):
             with self.assertRaises(r.Hold):r.activation_guard(args,m)
 
-def mock_transport(arm):
+def mock_transport(sequence):
     """Pinned relay Handler calls this instead of HTTPS. Scripted unit fixture only."""
     seen=[]
     def transport(q,key,deadline):
         assert q["model"]==p.MODEL and q["max_tokens"]==p.MAX_COMPLETION and q["parallel_tool_calls"] is False
         assert "max_completion_tokens" not in q and q["stream"] is True and q["stream_options"]=={"include_usage":True}
-        i=len(seen);assert i<=len(SEQ);seen.append(p.digest(q))
+        i=len(seen);assert i<=len(sequence);seen.append(p.digest(q))
         base={"id":"chatcmpl-unit-"+str(i),"created":int(time.time()),"model":pf.ALIAS,"object":"chat.completion.chunk"}
         def chunk(d,reason=None,usage=None):
             j={**base,"choices":[{"index":0,"delta":d,"finish_reason":reason}]}
             if usage is not None:j.update(usage=usage,choices=[])
             return b"data: "+p.enc(j)+b"\n\n"
         out=chunk({"role":"assistant"})
-        if i<len(SEQ):
-            n,a=SEQ[i]
+        if i<len(sequence):
+            n,a=sequence[i]
             call={"index":0,"id":"call_"+str(i),"type":"function","function":{"name":"case_"+n,"arguments":json.dumps(a,separators=(",",":"))}}
             out+=chunk({"tool_calls":[call]})+chunk({},"tool_calls")
         else:
@@ -152,28 +186,47 @@ def native_check(runtime):
         claim=r.Claims(parent,ids,old.validate_sse)
         for a in "AB":
             k="UNIT-TEAL-"+a;claim.begin(k)
-            trans,seen=mock_transport(a)
+            if a=="A":
+                # Well-formed but unobserved evidence twice exhausts the
+                # correction; the native model then exits cleanly.
+                first=copy.deepcopy(SEQ[-1][1]);first["evidence_ids"]=["missing-first"]
+                second=copy.deepcopy(SEQ[-1][1]);second["evidence_ids"]=["missing-second"]
+                sequence=SEQ[:-1]+[("finish",first),("finish",second)]
+            else:
+                sequence=SEQ
+            trans,seen=mock_transport(sequence)
             r.run_case(runtime,parts,fixture(),a,claim,"OFFLINE-MOCK-NOT-A-CREDENTIAL",r.UTC_SYSTEM_PINS["Mon Dec 28 2026"],transport=trans)
-            assert len(seen)==8
+            expected=len(sequence)+1
+            assert len(seen)==expected
             trace=json.loads((parent/(k+".trace")).read_bytes())
             execution=json.loads((parent/(k+".execution.json")).read_bytes())
-            assert execution["native_exit"]==0 and execution["settled"]==execution["admitted"]==8
+            assert execution["native_exit"]==0 and execution["settled"]==execution["admitted"]==expected
+            assert execution["measurement_complete"] is True
             assert execution["trace_sha256"]==r.sha(p.enc(trace))
-            assert trace["terminal_receipts"][-1]["proposal"]["evidence_ids"]==[]
-            assert (trace["terminal_receipts"][-1]["projected_bundle"] is not None)==(a=="B")
-            assert [(e["tool"],e["args"]) for e in trace["events"]]==SEQ
-            for i in range(1,9):
+            assert (trace["finished"] is True)==(a=="B")
+            if a=="A":
+                assert [x["result"]["reason"] for x in trace["terminal_receipts"]]==["UNOBSERVED_EVIDENCE"]*2
+                assert [x["proposal"]["evidence_ids"] for x in trace["terminal_receipts"]]==[["missing-first"],["missing-second"]]
+            else:
+                assert trace["terminal_receipts"][-1]["proposal"]["evidence_ids"]==[]
+                assert trace["terminal_receipts"][-1]["projected_bundle"] is not None
+            assert [(e["tool"],e["args"]) for e in trace["events"]]==sequence
+            for i in range(1,expected+1):
                 prefix=parent/(k+"."+str(i))
                 raw=pathlib.Path(str(prefix)+".response").read_bytes()
                 assert raw.startswith(b": unit comment\r\n")
                 assert pathlib.Path(str(prefix)+".response-sha256").read_text()!=pathlib.Path(str(prefix)+".delivery-sha256").read_text()
         status=claim.status()
-        assert [row["status"] for row in status]==["terminal","terminal"]+["not_started"]*14
-        assert sum(row["admitted"] for row in status)==sum(row["settled"] for row in status)==16
+        assert [row["status"] for row in status]==["measured_no_terminal","terminal"]+["not_started"]*14
+        assert sum(row["admitted"] for row in status)==sum(row["settled"] for row in status)==17
+        assert all(row["usage_complete"] and row["active_seconds"]>0 for row in status[:2])
+        assert status[0]["reported_usage_known"]["total_tokens"]==990
+        assert status[1]["reported_usage_known"]["total_tokens"]==880
         print(json.dumps({"result":"PASS","synthetic_mock_only":True,"provider_calls":0,"mock_native_sessions":2,
-            "admitted":16,"settled":16,"terminal":2,"unstarted":14,
-            "raw_canonical_different":16,"receipt_usage":sum(row["reported_usage_known"]["total_tokens"] for row in status),
+            "admitted":17,"settled":17,"terminal":1,"measured_no_terminal":1,"unstarted":14,
+            "raw_canonical_different":17,"receipt_usage":sum(row["reported_usage_known"]["total_tokens"] for row in status),
             "all_assigned":16},sort_keys=True))
+
 if __name__=="__main__":
     ap=argparse.ArgumentParser();ap.add_argument("--runtime",type=pathlib.Path)
     a=ap.parse_args()

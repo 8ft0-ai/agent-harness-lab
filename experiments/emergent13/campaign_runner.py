@@ -161,9 +161,11 @@ class Claims:
         self.failed=True
         if self.current:
             self.write(self.current+".halt",{"reason":why,"time":time.time()})
-    def end(self):
-        require(not self.failed and self.current is not None and self.count>0 and self.pending is None and self.settled==self.count,"incomplete_terminal")
-        self.write(self.current+".terminal",{"disposition":"terminal","calls":self.count,"settled":self.settled,"tokens":self.tokens,"time":time.time()})
+    def end(self,accepted_terminal=True):
+        require(type(accepted_terminal) is bool and not self.failed and self.current is not None and self.count>0 and self.pending is None and self.settled==self.count,"incomplete_measurement")
+        disposition="terminal" if accepted_terminal else "measured_no_terminal"
+        # .terminal marks complete transport measurement, not successful scientific outcome.
+        self.write(self.current+".terminal",{"disposition":disposition,"accepted_terminal":accepted_terminal,"calls":self.count,"settled":self.settled,"tokens":self.tokens,"time":time.time()})
         self.position+=1;self.current=None
     def status(self):
         rows=[]
@@ -178,8 +180,15 @@ class Claims:
                     if not (self.d/(f.name[:-len(".settle")]+".admit")).is_file():raise ValueError()
                     known=[a+b for a,b in zip(known,nums)]
                 except (OSError,ValueError,KeyError,TypeError):valid=False
-            status="terminal" if (self.d/(k+".terminal")).is_file() else "started_not_terminal" if (self.d/(k+".claim")).is_file() else "not_started"
-            if len(settles)>len(admits) or (status=="terminal" and not (len(settles)==len(admits)>0)):valid=False
+            status="started_not_terminal" if (self.d/(k+".claim")).is_file() else "not_started"
+            if (self.d/(k+".terminal")).is_file():
+                try:
+                    terminal=json.loads((self.d/(k+".terminal")).read_bytes())
+                    disposition=terminal["disposition"];accepted=terminal["accepted_terminal"]
+                    if type(accepted) is not bool or disposition!=("terminal" if accepted else "measured_no_terminal") or not (len(settles)==len(admits)>0):raise ValueError()
+                    status=disposition
+                except (OSError,ValueError,KeyError,TypeError):valid=False
+            if len(settles)>len(admits):valid=False
             time_seconds=None
             if (self.d/(k+".execution.json")).is_file():
                 try:
@@ -238,15 +247,19 @@ def run_case(runtime,parts,case,arm,claim,key,system_sha,transport=None):
         trace=broker.trace()
         if key.encode() in out or key.encode() in p.enc(trace):
             reason="credential_echo";code=125;trace=None;out=b""
-        execution={"assignment":k,"native_exit":code,"reason":reason,
+        measured=(code==0 and not failures and trace is not None and claim.count>0 and claim.settled==claim.count and not claim.failed)
+        execution={"assignment":k,"native_exit":code,"reason":reason,"measurement_complete":measured,
                    "active_seconds":time.monotonic()-started,"relay_failures":failures,
                    "admitted":claim.count,"settled":claim.settled,"finished":trace["finished"] if trace is not None else None,
                    "trace_sha256":sha(p.enc(trace)) if trace is not None else None}
         claim.write(k+".execution.json",execution)
         if trace is not None:claim.write(k+".trace",trace)
         if out:private_write(claim.d/(k+".cli"),out)
-    require(code==0 and not failures and trace is not None and trace["finished"] and claim.count>0 and claim.settled==claim.count and not claim.failed,"native_or_terminal_failure")
-    claim.end()
+    # A clean, intact and fully settled native exit without accepted finish
+    # is a scientifically gradeable failure; do not bias later assignments by
+    # treating a rejected/omitted terminal proposal as an infrastructure fault.
+    require(measured,"native_or_transport_failure")
+    claim.end(accepted_terminal=trace["finished"])
 
 def campaign(manifest,cases,parts,runtime,parent,key,approval_ref):
     order=manifest["binding"]["order"];relay,old,_,_,_=parts
