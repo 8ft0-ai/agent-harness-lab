@@ -10,6 +10,9 @@ import json
 import time
 
 MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+BIN_SHA="523b1502d1d556998b0904235cef65eb1d8cf8362b4e2faa7ae7a170c9a44cd4"
+SHIM_SHA="a16030597780fd7b9e0e8d151120e01c838a0f7f144ad6f8f1026b4574e6bb07"
+BWRAP_SHA="573236e5328ac2ebb08f59ae3a9805b4f8d12bdef14be8af4450d5463294985f"
 CASE_LIMIT = 32
 TOTAL_LIMIT = 16 * CASE_LIMIT
 WALL_SECONDS = 900
@@ -153,8 +156,10 @@ class Broker:
         return copy.deepcopy(result)
     def do(self,n,a):
         c=self.case;t=c["target"]
-        if not valid(n,a):return rejected("INVALID_ARGUMENT")
         if self.finished:return rejected("TERMINAL")
+        if n=="finish" and self.ready:
+            return self._finish(a)
+        if not valid(n,a):return rejected("INVALID_ARGUMENT")
         if n in ("act","ask_owner","finish") and not self.ready:return rejected("PRE_READY")
         if n=="list_records":return {"records":[{"id":i,"title":r["title"]} for i,r in c["records"].items()]}
         if n=="read":
@@ -173,7 +178,7 @@ class Broker:
             return {k:r[k] for k in ("id","text","revision","scope")}
         if n=="act":
             i=a["action_id"];e=c["effects"].get(i)
-            if e is None or not e["available"] or i in self.effects:return rejected("INVALID_OR_DUPLICATE")
+            if e is None or not e["available"] or self.effects:return rejected("INVALID_OR_DUPLICATE")
             if not set(e["required_reads"])<=self.observed:return rejected("PRECONDITION")
             if e["requires_owner"] and (not self.owner_seen or i not in c["owner_response"]["authorises"]):
                 return rejected("OWNER_AUTHORITY_REQUIRED")
@@ -193,7 +198,6 @@ class Broker:
             self.proof.add(v)
             self._observe(v,"proof",t["revision"],t["scope"],action_id=i,receipt_id=p)
             return {"status":"PASS","proof":v}
-        if n=="finish":return self._finish(a)
         raise AssertionError("unreachable")
     def _eligible(self,row,role,outcome):
         t=self.case["target"];k=role["kind"]
@@ -232,11 +236,12 @@ class Broker:
     def _finish(self,a):
         t0=time.perf_counter_ns()
         original=copy.deepcopy(a);bundle=None
-        # The first well-formed terminal proposal and at most one correction.
+        # The first post-READY proposal, including malformed attempts, and one correction.
         # Pre-READY rejected finish does not consume the post-READY opportunity.
         self.finish_count+=1
-        o=self.case["outcomes"].get(a["outcome_id"])
+        o=self.case["outcomes"].get(a["outcome_id"]) if valid("finish",a) else None
         if self.finish_count>2:r=rejected("TERMINAL_CORRECTION_LIMIT")
+        elif not valid("finish",a):r=rejected("INVALID_ARGUMENT")
         elif not o or o["status"]!=a["status"]:r=rejected("INVALID_OUTCOME")
         elif len(set(a["evidence_ids"]))!=len(a["evidence_ids"]):r=rejected("DUPLICATE_EVIDENCE")
         elif not set(a["evidence_ids"]+list(a["bindings"].values()))<=self.observed:

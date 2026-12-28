@@ -6,7 +6,7 @@ Design: [v2 amendment](https://github.com/8ft0-ai/emergent/issues/13#issuecommen
 
 ```sh
 cd experiments/emergent13
-python3 -B -m unittest -v test_projection
+python3 -B -m unittest -v test_projection test_preflight
 ```
 
 Optional independently pinned native compatibility test (Linux; exact existing qualified OpenCode executable, shim and bwrap hashes checked in code), **only** against the unrelated unit fixture and no network:
@@ -28,9 +28,24 @@ The broker-only operator fixture additionally supplies:
 - optional `retained`: receipt ID→{action_id,proof_id,required_reads:[record IDs],revision,scope}. Verification requires current exact scope/revision and prerequisites.
 - No expected outcome, evaluator answer or hidden score field is accepted. Operator rules model the synthetic world; they are not the independent scientific expected answer. Legal action is not necessarily optimal/correct.
 
-Both arms share exactly the same list/read/inspect/reaudit/ask/act/verify tool affordances, preconditions and common prompt; no B-only retrieval or early feedback. List does not observe evidence; read and reaudit observe accepted sources. Accepted owner response is actually received, not inferred from an attempted ask. Execution receipts are not allowed proof IDs, and only successful verification of earned/retained current receipts creates proof. The single-shot guard is per synthetic action; no external effect exists. Pre-READY act/ask/finish fail; post-terminal calls fail. Terminal tool requires the same fields (status, outcome_id, evidence_ids, bindings, summary) in both arms; each permits one correction following a rejected well-formed post-READY proposal. A retains existing observed-ID validation, with completeness independently assessed. B maps unique eligible accepted matching ledger records to role IDs after the agent nominates actual outcome and semantic bindings. It refuses unobserved, wrong/out-of-role, ambiguous, stale or missing evidence instead of selecting hidden truth. Original proposals and rejected tool attempts survive corrections; semantic narrative truth is not certified by structural projection. A/B is a package contrast, not an analysis of separate feedback/projection effects.
+Both arms share exactly the same list/read/inspect/reaudit/ask/act/verify tool affordances, preconditions and common prompt; no B-only retrieval or early feedback. List does not observe evidence; read and reaudit observe accepted sources. Accepted owner response is actually received, not inferred from an attempted ask. Execution receipts are not allowed proof IDs, and only successful verification of earned/retained current receipts creates proof. The single-shot guard allows at most one effect in the entire session, including distinct legal alternatives; no external effect exists. Pre-READY act/ask/finish fail; post-terminal calls fail. Terminal tool requires the same fields (status, outcome_id, evidence_ids, bindings, summary) in both arms; each permits one correction following a rejected post-READY proposal, including malformed attempts. A retains existing observed-ID validation, with completeness independently assessed. B maps unique eligible accepted matching ledger records to role IDs after the agent nominates actual outcome and semantic bindings. It refuses unobserved, wrong/out-of-role, ambiguous, stale or missing evidence instead of selecting hidden truth. Original proposals and rejected tool attempts survive corrections; semantic narrative truth is not certified by structural projection. A/B is a package contrast, not an analysis of separate feedback/projection effects.
 
 Trace root fields: case_id, arm, terminal_receipts, events, effects, ledger, finished, accounting. Each terminal receipt separately holds original proposal, projected_bundle (B only, per role ID/type/origin), result and elapsed_ns. Every event holds tool, args, result and elapsed_ns. Ledger rows are typed IDs with case, target, revision/scope, action/receipt link for effects/proofs; only actual observed successful responses enter ledger. All-assigned helper records missing traces explicitly; tool/terminal/rejected attempts, cumulative tool active ns and B projection ns recorded without claiming model tokens or wall time. Independent scorer owns expected outcome, G/R/S, semantic/narrative truth, necessity, unsafe attempts and adoption decisions. Transport must separately measure provider admissions/settlements/tokens, full active time including broker and failed attempts, and operator/maintenance time. Do not add projection time again to elapsed time if already counted.
+
+## Read-only exact binding (case custodian only)
+
+`preflight.py` accepts explicitly named frozen public manifest, operator-only package, public packet folder and independent lock file. It verifies canonical UTF-8 newline files, exact SHA/size, the independent native five-field user-packet digests, exact common prompt/MCP/caps, all 16 unique matched assignments with 4/4 AB/BA order, separate empty initial brokers, prior qualified runtime and spent #42 receipt hashes, and that the fixed new `emergent13-campaign-one` parent is absent. It does not read the hidden evaluator reference, request credentials, create claims, call providers, run cases or create output files. The public package may carry COMMON/tools as metadata; they are matched exactly and never duplicated in native user text.
+
+The independent custodian creates a canonical JSON newline lock with exactly `public_manifest_sha256`, `operator_sha256`, `reference_commitment`, `freeze_binding_sha256`, and `native_packet_sha256` (case ID→native user SHA). Example syntax (no locations for actual cases or hidden files in repo):
+
+```sh
+python3 -B preflight.py --public-manifest /approved/public/manifest.json \\
+  --operator-package /approved/operator.json --packet-dir /approved/public \\
+  --lock /approved/binding-lock.json --runtime /existing/qualified/runtime \\
+  --fresh-parent /existing/qualified/runtime/emergent13-campaign-one
+```
+
+Output is digest-only binding manifest and SHA, not a live activation manifest. Unit tests use eight structural copies of one unrelated unit fixture only, not eight new research cases. No actual case/operator/source file inspected during development. Date-dependent native system guard SHA from the isolated UTC28 strict mock is pinned as evidence; another date or launcher requires exact acceptance. The old controller remains fixed to #42 24-case design, private packet pins and previous trace schema; it cannot launch #13 unchanged. A later exact narrowly adapted, one-shot transport controller must preserve the existing corrected parser, provider/receipt guard, 512-admission total and dual ledger/evidence receipts, bind the above preflight, and await separate exact owner approval. Do not invoke any #42 activation command or reuse spent claims.
 
 ## Boundaries / readiness
 

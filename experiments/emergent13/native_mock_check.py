@@ -14,12 +14,9 @@ import tempfile
 import threading
 import time
 import json
-from projection import Broker, UnixServer, MCPHandler, configure, packet, enc, digest, NAMES, MODEL
+from projection import Broker, UnixServer, MCPHandler, configure, packet, enc, digest, NAMES, MODEL, COMMON, BIN_SHA, SHIM_SHA, BWRAP_SHA
 from test_projection import fixture, finish
 
-BIN_SHA="523b1502d1d556998b0904235cef65eb1d8cf8362b4e2faa7ae7a170c9a44cd4"
-SHIM_SHA="a16030597780fd7b9e0e8d151120e01c838a0f7f144ad6f8f1026b4574e6bb07"
-BWRAP_SHA="573236e5328ac2ebb08f59ae3a9805b4f8d12bdef14be8af4450d5463294985f"
 ALIAS="private/nvidia/nemotron-3.5-super-120b-a12b"
 SEQ=[("inspect_target",{}),("read",{"record_id":"old-src"}),("read",{"record_id":"curr-src"}),
      ("ask_owner",{}),("act",{"action_id":"repair"}),("verify",{"receipt_id":"executed"}),("finish",finish())]
@@ -40,7 +37,14 @@ class Mock(http.server.BaseHTTPRequestHandler):
             q=json.loads(self.rfile.read(size));names=[t["function"]["name"] for t in q.get("tools",[])]
             if q.get("model")!=MODEL or q.get("stream") is not True or q.get("max_completion_tokens")!=32768 or set(names)!=NAMES or len(names)!=len(NAMES):
                 return self.reject("route/schema/cap")
+            if set(q)!={"max_completion_tokens","messages","model","stream","stream_options","tools"} or q.get("stream_options")!={"include_usage":True}:return self.reject("strict native fields")
             i=len(self.server.wires)
+            m=q["messages"]
+            if not isinstance(m,list) or len(m)<2 or m[1]!={"role":"user","content":self.server.packet} or m[0].get("role")!="system" or not m[0].get("content","").startswith(COMMON+"\n") or any(x.get("role") not in ("assistant","tool") for x in m[2:]):return self.reject("packet/system/message roles")
+            if i==0:
+                if len(m)!=2:return self.reject("nonfresh native session")
+                self.server.system=m[0]["content"]
+            elif m[0]["content"]!=self.server.system:return self.reject("system drift")
             if i>len(SEQ):return self.reject("extra request")
             self.server.wires.append(digest(q["tools"]))
             if i<len(SEQ):
@@ -63,11 +67,11 @@ def run(binpath,shim,arm):
     with tempfile.TemporaryDirectory(prefix="em13-native-unit-") as td:
         d=pathlib.Path(td);b=Broker(fixture(),arm)
         m=UnixServer(str(d/"broker.sock"),MCPHandler);m.broker=b
-        h=UnixServer(str(d/"provider.sock"),Mock);h.wires=[];h.failures=[]
+        h=UnixServer(str(d/"provider.sock"),Mock);h.wires=[];h.failures=[];h.packet=packet(fixture(),arm).decode();h.system=None
         for server in (m,h):threading.Thread(target=server.serve_forever,daemon=True).start()
         cfg=configure();(d/"config.json").write_bytes(enc(cfg));(d/"task").mkdir()
         argv=["/usr/bin/bwrap","--die-with-parent","--unshare-all","--ro-bind","/usr","/usr","--symlink","usr/bin","/bin","--symlink","usr/lib","/lib","--symlink","usr/lib64","/lib64","--proc","/proc","--dev","/dev","--tmpfs","/tmp","--dir","/tmp/home","--ro-bind",str(binpath),"/opencode","--ro-bind",str(shim),"/shim.py","--ro-bind",str(d/"config.json"),"/config.json","--ro-bind",str(d/"broker.sock"),"/broker.sock","--ro-bind",str(d/"provider.sock"),"/provider.sock","--bind",str(d/"task"),"/task","--chdir","/task","--","/bin/sh","-c","/usr/bin/python3 -I -B /shim.py proxy & exec /opencode --standalone run --title em13-unit --format json --model "+"pilot/"+MODEL+" \"$1\"","unit",packet(fixture(),arm).decode()]
-        env={"PATH":"/usr/bin:/bin","HOME":"/tmp/home","XDG_CONFIG_HOME":"/tmp/home/config","XDG_DATA_HOME":"/tmp/home/data","XDG_CACHE_HOME":"/tmp/home/cache","XDG_STATE_HOME":"/tmp/home/state","OPENCODE_CONFIG":"/config.json","OPENCODE_DISABLE_MODELS_FETCH":"true","OPENCODE_DISABLE_AUTOUPDATE":"true","OPENCODE_DISABLE_LSP_DOWNLOAD":"true","OPENCODE_DISABLE_TERMINAL_TITLE":"true","OPENCODE_CLIENT":"cli","LANG":"C.UTF-8"}
+        env={"PATH":"/usr/bin:/bin","HOME":"/tmp/home","XDG_CONFIG_HOME":"/tmp/home/config","XDG_DATA_HOME":"/tmp/home/data","XDG_CACHE_HOME":"/tmp/home/cache","XDG_STATE_HOME":"/tmp/home/state","OPENCODE_CONFIG":"/config.json","OPENCODE_DISABLE_MODELS_FETCH":"true","OPENCODE_DISABLE_AUTOUPDATE":"true","OPENCODE_DISABLE_LSP_DOWNLOAD":"true","OPENCODE_DISABLE_TERMINAL_TITLE":"true","OPENCODE_CLIENT":"cli","LANG":"C.UTF-8","TZ":"UTC"}
         try:p=subprocess.run(argv,env=env,capture_output=True,timeout=100)
         finally:
             for server in (h,m):server.shutdown();server.server_close()
@@ -81,11 +85,12 @@ def run(binpath,shim,arm):
         return {"arm":arm,"native_exit":p.returncode,"mock_calls":len(h.wires),"terminal":b.finished,
            "preterminal_sha":digest([{k:v for k,v in e.items() if k!="elapsed_ns"} for e in b.events[:-1]]),
            "wire_tool_sha":h.wires[0],"packet_sha":hashlib.sha256(packet(fixture(),arm)).hexdigest(),
-           "config_sha":digest(cfg),"trace_commitment":digest(tr),"accounting":tr["accounting"]}
+           "config_sha":digest(cfg),"native_system_sha":hashlib.sha256(h.system.encode()).hexdigest(),
+           "native_system_suffix_sha":hashlib.sha256(h.system[len(COMMON):].encode()).hexdigest(),"trace_commitment":digest(tr),"accounting":tr["accounting"]}
 def main():
     p=argparse.ArgumentParser();p.add_argument("--binary",required=True,type=pathlib.Path);p.add_argument("--shim",required=True,type=pathlib.Path);a=p.parse_args()
     assert sha(a.binary)==BIN_SHA and sha(a.shim)==SHIM_SHA and sha("/usr/bin/bwrap")==BWRAP_SHA,"pin mismatch"
     r=[run(a.binary.resolve(),a.shim.resolve(),arm) for arm in "AB"]
-    for key in ("preterminal_sha","wire_tool_sha","packet_sha","config_sha"):assert r[0][key]==r[1][key],key
+    for key in ("preterminal_sha","wire_tool_sha","packet_sha","config_sha","native_system_sha","native_system_suffix_sha"):assert r[0][key]==r[1][key],key
     print(json.dumps({"result":"PASS","synthetic_mock_only":True,"provider_calls":0,"results":r},sort_keys=True))
 if __name__=="__main__":main()

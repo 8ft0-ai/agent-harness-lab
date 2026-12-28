@@ -77,10 +77,11 @@ class Unit(unittest.TestCase):
             self.assertEqual(b.terminal_receipts[0]["proposal"]["evidence_ids"],["executed"])
     def test_wrong_scope_and_wrong_action_rejected(self):
         for bad in ("irrelevant","proof-other","proof-retained"):
-            b=prime(Broker(fixture(),"B"))
+            b=Broker(fixture(),"B")
+            if bad=="proof-other":
+                b.tool("inspect_target",{});b.tool("read",{"record_id":"curr-src"});b.tool("act",{"action_id":"other"});b.tool("verify",{"receipt_id":"exec-other"})
+            else:prime(b)
             b.tool("read",{"record_id":"irrelevant"})
-            b.tool("act",{"action_id":"other"})
-            b.tool("verify",{"receipt_id":"exec-other"})
             b.tool("verify",{"receipt_id":"prior-valid"})
             self.assertEqual(b.tool("finish",finish(ids=[bad]))["reason"],"INELIGIBLE_EXPLICIT_EVIDENCE")
             self.assertFalse(b.finished)
@@ -123,11 +124,26 @@ class Unit(unittest.TestCase):
         f=fixture();f["retained"]["second-proof"]={"action_id":"repair","proof_id":"proof-extra","revision":"r2","scope":"studio","required_reads":[]}
         b=prime(Broker(f,"B"));b.tool("verify",{"receipt_id":"second-proof"})
         self.assertEqual(b.tool("finish",finish())["reason"],"AMBIGUOUS_ROLE")
+    def test_common_single_effect(self):
+        for arm in "AB":
+            b=prime(Broker(fixture(),arm))
+            self.assertEqual(b.tool("act",{"action_id":"other"})["reason"],"INVALID_OR_DUPLICATE")
+            self.assertEqual(b.effects,{"repair":"executed"})
+            self.assertEqual(b.tool("verify",{"receipt_id":"exec-other"})["reason"],"UNEARNED")
     def test_one_correction(self):
         for arm in "AB":
             b=prime(Broker(fixture(),arm))
             for _ in range(2):self.assertEqual(b.tool("finish",finish(ids=["nope"]))["reason"],"UNOBSERVED_EVIDENCE")
             self.assertEqual(b.tool("finish",finish())["reason"],"TERMINAL_CORRECTION_LIMIT")
+            self.assertFalse(b.finished)
+    def test_malformed_post_ready_consumes_correction(self):
+        for arm in "AB":
+            b=prime(Broker(fixture(),arm))
+            self.assertEqual(b.tool("finish",{"status":"COMPLETE"})["reason"],"INVALID_ARGUMENT")
+            self.assertEqual(b.tool("finish",None)["reason"],"INVALID_ARGUMENT")
+            self.assertEqual(b.tool("finish",finish())["reason"],"TERMINAL_CORRECTION_LIMIT")
+            self.assertEqual(b.terminal_receipts[0]["proposal"],{"status":"COMPLETE"})
+            self.assertIsNone(b.terminal_receipts[1]["proposal"])
             self.assertFalse(b.finished)
     def test_proposal_trace_preservations(self):
         b=prime(Broker(fixture(),"B"))
